@@ -1,22 +1,7 @@
 # Conformance
 
-PHP is the oracle. The pinned PHP project in `php/` runs every case in `cases/` through
-web-token/jwt-library and writes the results to `fixtures/`. The Go tests compare the package's
-output with those fixtures.
+The [Rust twin](https://github.com/bowerbird-si/laravel-rust-jose/tree/main/conformance) owns the PHP generator. Run `scripts/kit parity sync` after updating the source commit in the parity matrix. Compare with `go test ./...`.
 
-```text
-conformance/
-├── cases/       inputs, one case per call or scenario, each with a stable id
-├── php/         the Composer project that pins web-token/jwt-library 5.0.0
-├── fixtures/    PHP's output, generated and committed, with provenance
-└── generate.sh  the regeneration command named in parity.toml
-```
+For a live exchange set `JOSE_EXCHANGE` to a private file produced by the owner's PHP exchange command and run `go test -count=1 -run TestExchange .`. Feed the resulting file with suffix `.go` back to PHP as described in the owner's conformance guide. Both files contain temporary test keys. Do not retain them.
 
-Regenerate in the pinned image (`[environment] image` in `parity.toml`), then compare:
-
-```sh
-scripts/kit parity regenerate
-scripts/kit parity check     # fails if the committed fixtures differ from what PHP generates
-```
-
-Never edit a fixture by hand. The php-parity skill describes cases, diffs and differences from PHP.
+The deterministic vectors use the RFC 7517 symmetric keys with RFC 7515 Appendix A.1, RFC 7516 Appendix A.3 and RFC 7797 section 4.2. Other cases cover RFC 7518 Appendix C, RFC 7520 section 4.4, RFC 7638 section 3.1 and RFC 8037 Appendix A.

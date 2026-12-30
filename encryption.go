@@ -1,0 +1,199 @@
+package jose
+
+import (
+	"crypto/subtle"
+	"encoding/json"
+	j "github.com/go-jose/go-jose/v4"
+	"strings"
+)
+
+// Encryption selects a content algorithm, format and optional authenticated data.
+type Encryption struct {
+	Content    string
+	Format     Format
+	AAD        []byte
+	Iterations int
+}
+
+func (k Key) permitsEncryption(write bool) bool {
+	op := "wrapKey"
+	if !write {
+		op = "unwrapKey"
+	}
+	switch {
+	case k.jwk.Algorithm == "dir" || strings.HasPrefix(k.jwk.Algorithm, "RSA"):
+		op = "encrypt"
+		if !write {
+			op = "decrypt"
+		}
+	case strings.HasPrefix(k.jwk.Algorithm, "ECDH"):
+		return k.allows("deriveKey") || k.allows("deriveBits")
+	}
+	return k.allows(op)
+}
+
+// Encrypt authenticates the payload for one or more recipients.
+func (l Limits) Encrypt(payload []byte, keys Set, o Encryption) (string, error) {
+	l = l.defaults()
+	if len(payload) > l.Plaintext || len(o.AAD) > l.Bytes {
+		return "", ErrSize
+	}
+	if len(keys) == 0 || len(keys) > l.Recipients || o.Format > General || o.Format != General && len(keys) != 1 {
+		return "", ErrCount
+	}
+	if o.Format == Compact && o.AAD != nil {
+		return "", ErrToken
+	}
+	var rs []j.Recipient
+	for _, k := range keys {
+		if k.jwk.Use != "enc" || !k.permitsEncryption(true) {
+			return "", ErrKey
+		}
+		r := j.Recipient{Algorithm: j.KeyAlgorithm(k.jwk.Algorithm), Key: k.verification(), KeyID: k.jwk.KeyID}
+		if strings.HasPrefix(k.jwk.Algorithm, "PBES2") {
+			r.PBES2Count = o.Iterations
+			if r.PBES2Count == 0 {
+				r.PBES2Count = 8192
+			}
+			if r.PBES2Count < 1000 || r.PBES2Count > l.Iterations {
+				return "", ErrIterations
+			}
+		}
+		rs = append(rs, r)
+	}
+	var enc j.Encrypter
+	var e error
+	if len(rs) == 1 {
+		enc, e = j.NewEncrypter(j.ContentEncryption(o.Content), rs[0], nil)
+	} else {
+		enc, e = j.NewMultiEncrypter(j.ContentEncryption(o.Content), rs, nil)
+	}
+	if e != nil {
+		return "", e
+	}
+	msg, e := enc.EncryptWithAuthData(payload, o.AAD)
+	if e != nil {
+		return "", e
+	}
+	if o.Format == Compact {
+		s, e := msg.CompactSerialize()
+		if e != nil {
+			return "", e
+		}
+		return output(s, l)
+	}
+	var doc object
+	if json.Unmarshal([]byte(msg.FullSerialize()), &doc) != nil {
+		return "", ErrToken
+	}
+	if o.Format == General {
+		if len(rs) == 1 {
+			r := object{}
+			for _, name := range []string{"header", "encrypted_key"} {
+				if v, ok := doc[name]; ok {
+					r[name] = v
+					delete(doc, name)
+				}
+			}
+			doc["recipients"] = []object{r}
+		} else {
+			delete(doc, "encrypted_key")
+		}
+	}
+	return output(encode(doc), l)
+}
+
+// Decrypt authenticates one recipient using a caller-selected content algorithm.
+func (l Limits) Decrypt(token string, k Key, index int, content string) ([]byte, error) {
+	return l.DecryptWithAAD(token, k, index, content, nil)
+}
+
+// DecryptWithAAD requires the authenticated external data to match the supplied bytes.
+func (l Limits) DecryptWithAAD(token string, k Key, index int, content string, aad []byte) ([]byte, error) {
+	l = l.defaults()
+	if len(token) > l.Bytes {
+		return nil, ErrSize
+	}
+	if k.jwk.Use != "enc" || !k.permitsEncryption(false) {
+		return nil, ErrKey
+	}
+	var h string
+	var extra object
+	if strings.HasPrefix(strings.TrimSpace(token), "{") {
+		var d object
+		if !uniqueJSON([]byte(token)) || json.Unmarshal([]byte(token), &d) != nil || d["unprotected"] != nil {
+			return nil, ErrToken
+		}
+		if v, ok := d["recipients"]; ok {
+			r, ok := v.([]any)
+			if !ok || len(r) > l.Recipients || index < 0 || index >= len(r) {
+				return nil, ErrCount
+			}
+			one, ok := r[index].(object)
+			// PHP encodes an empty recipient object as an empty array.
+			if a, isArray := r[index].([]any); isArray && len(a) == 0 {
+				one = object{}
+				ok = true
+			}
+			if !ok || d["header"] != nil || d["encrypted_key"] != nil {
+				return nil, ErrToken
+			}
+			delete(d, "recipients")
+			for _, name := range []string{"header", "encrypted_key"} {
+				if val, ok := one[name]; ok {
+					d[name] = val
+				}
+			}
+		} else if index != 0 {
+			return nil, ErrCount
+		}
+		h, _ = d["protected"].(string)
+		extra, _ = d["header"].(object)
+		token = encode(d)
+	} else {
+		if index != 0 {
+			return nil, ErrCount
+		}
+		h, _, _ = strings.Cut(token, ".")
+	}
+	meta, e := header(h)
+	if e != nil || meta["enc"] != content {
+		return nil, ErrToken
+	}
+	for name, v := range extra {
+		if _, ok := meta[name]; ok {
+			return nil, ErrToken
+		}
+		switch name {
+		case "alg", "kid", "iv", "tag", "epk", "apu", "apv", "p2c", "p2s":
+			meta[name] = v
+		default:
+			return nil, ErrToken
+		}
+	}
+	if meta["alg"] != k.jwk.Algorithm || meta["crit"] != nil || meta["kid"] != nil && meta["kid"] != k.jwk.KeyID {
+		return nil, ErrToken
+	}
+	if strings.HasPrefix(k.jwk.Algorithm, "PBES2") {
+		n, ok := meta["p2c"].(float64)
+		if !ok || n < 1000 || n > float64(l.Iterations) {
+			return nil, ErrIterations
+		}
+	}
+	msg, e := j.ParseEncrypted(token, []j.KeyAlgorithm{j.KeyAlgorithm(k.jwk.Algorithm)}, []j.ContentEncryption{j.ContentEncryption(content)})
+	if e != nil {
+		return nil, ErrToken
+	}
+	auth := msg.GetAuthData()
+	if (auth == nil) != (aad == nil) || subtle.ConstantTimeCompare(auth, aad) != 1 {
+		return nil, ErrToken
+	}
+	p, e := msg.Decrypt(k.jwk.Key)
+	if e != nil {
+		return nil, ErrToken
+	}
+	if len(p) > l.Plaintext {
+		return nil, ErrSize
+	}
+	return p, nil
+}

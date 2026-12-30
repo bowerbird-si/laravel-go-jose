@@ -1,0 +1,110 @@
+// Package laraveljose registers named JOSE profiles with Laravel for Go.
+package laraveljose
+
+import (
+	"net/http"
+	"time"
+
+	jose "github.com/bowerbird-si/laravel-go-jose"
+	laravel "go.laravel.com"
+)
+
+// Profile binds application policy to a named key set.
+type Profile struct {
+	Keys                           jose.Set
+	Signature, Management, Content string
+	Claims                         jose.Claims
+	Limits                         jose.Limits
+}
+
+// Config maps application names to profiles. Register it as a Laravel package.
+type Config map[string]Profile
+
+// Register installs a snapshot of named profiles.
+func (c Config) Register(app *laravel.Registrar) error {
+	profiles := make(Config, len(c))
+	for name, p := range c {
+		if name == "" || len(p.Keys) == 0 {
+			return jose.ErrKey
+		}
+		p.Keys = append(jose.Set(nil), p.Keys...)
+		p.Claims.Required = append([]string(nil), p.Claims.Required...)
+		profiles[name] = p
+	}
+	app.Services(&Service{Profiles: profiles})
+	return nil
+}
+
+// Service signs and verifies JWTs and encrypts application messages.
+type Service struct{ Profiles Config }
+
+// Sign issues a compact JWT with a protected type.
+func (s Service) Sign(name, kid string, payload []byte) (string, error) {
+	p := s.Profiles[name]
+	k, e := p.Keys.Select(kid, "sig", p.Signature)
+	if e != nil {
+		return "", e
+	}
+	return p.Limits.Sign(payload, jose.Set{k}, jose.Signing{Type: "JWT"})
+}
+
+// Verify checks the signature and claim policy before returning any claims.
+func (s Service) Verify(name, kid, token string, now time.Time) (map[string]any, error) {
+	p := s.Profiles[name]
+	k, e := p.Keys.Select(kid, "sig", p.Signature)
+	if e != nil {
+		return nil, e
+	}
+	b, e := p.Limits.Verify(token, k, 0, nil, "JWT")
+	if e != nil {
+		return nil, e
+	}
+	return p.Claims.Validate(b, now)
+}
+
+// Encrypt creates a compact JWE.
+func (s Service) Encrypt(name, kid string, data []byte) (string, error) {
+	p := s.Profiles[name]
+	k, e := p.Keys.Select(kid, "enc", p.Management)
+	if e != nil {
+		return "", e
+	}
+	return p.Limits.Encrypt(data, jose.Set{k}, jose.Encryption{Content: p.Content})
+}
+
+// Decrypt authenticates a compact JWE.
+func (s Service) Decrypt(name, kid, token string) ([]byte, error) {
+	p := s.Profiles[name]
+	k, e := p.Keys.Select(kid, "enc", p.Management)
+	if e != nil {
+		return nil, e
+	}
+	return p.Limits.Decrypt(token, k, 0, p.Content)
+}
+
+// OpenNested decrypts a signed JWT and verifies its claims.
+func (s Service) OpenNested(name, recipient, signer, token string, now time.Time) (map[string]any, error) {
+	data, e := s.Decrypt(name, recipient, token)
+	if e != nil {
+		return nil, e
+	}
+	return s.Verify(name, signer, string(data), now)
+}
+
+// JWKS returns a route handler for the public portion of a configured set.
+func (s Service) JWKS(name string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		p, ok := s.Profiles[name]
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		b, e := p.Keys.PublicJSON()
+		if e != nil {
+			http.Error(w, "unavailable", 500)
+			return
+		}
+		w.Header().Set("Content-Type", "application/jwk-set+json")
+		_, _ = w.Write(b)
+	}
+}

@@ -9,33 +9,166 @@ commit = "186a9a434225757c339546d6e0ef4fffbf6f789c"     # the full commit SHA of
 license = "MIT"
 url = "https://github.com/web-token/jwt-library"
 
-[environment]
-# The normative PHP environment, pinned by digest. Fixtures generated elsewhere are not committed.
-image = "dunglas/frankenphp:1.13.1-php8.4-bookworm@sha256:433c1d21d37e256069cd65fbb475cc0d2f75240e49a20584712bbe155b033814"
-php = "8.4"
-
-[environment.packages]
-"web-token/jwt-library" = "5.0.0"
-
-[regenerate]
-setup = "install-php-extensions @composer >/dev/null"
-command = "conformance/generate.sh"
-outputs = ["conformance/fixtures"]
-
 [fixtures]
-count = 0
-source = "self"
+count = 9
+source = "github.com/bowerbird-si/laravel-rust-jose@f94da406d0eed717d65b0f66b91fce6f27c9f3ea:conformance/fixtures"
+path = "conformance/fixtures"
 
 [parity]
-level = "partial"
+level = "core"
 verified = 2026-12-30
 
-# One row per upstream ability, all `planned` at first. Mark at least one row core = true.
-# A covered ability names specific tests or cases, for example:
-# tests = ["tests/limit.rs::multibyte_ellipsis", "conformance/cases/str.json#limit-multibyte"]
-# See the php-parity skill.
+
 [[ability]]
-id = "example"
-upstream = "Replace with the first ability of web-token/jwt-library"
-status = "planned"
+id = "jwk"
+upstream = "JWK values, JSON, generation and secret import"
+status = "covered"
+tests = ["flows_test.go::TestOracle"]
 core = true
+
+[[ability]]
+id = "thumbprint"
+upstream = "SHA-256 thumbprint and URI"
+status = "covered"
+tests = ["flows_test.go::TestRFC"]
+
+[[ability]]
+id = "public"
+upstream = "Public key and public key set"
+status = "covered"
+tests = ["flows_test.go::TestPolicy"]
+
+[[ability]]
+id = "keys"
+upstream = "JWKSet selection, use, alg, kid and rotation"
+status = "covered"
+tests = ["flows_test.go::TestPolicy"]
+
+[[ability]]
+id = "analysis"
+upstream = "Key and key set analyzers"
+status = "diverged"
+reason = "Set analysis reports absent and repeated IDs. The PHP analyzer catalog and password strength scoring are unavailable."
+
+[[ability]]
+id = "files"
+upstream = "PEM, DER, X.509, PKCS#8 and PKCS#12"
+status = "diverged"
+reason = "Use PEM, DER or X.509. Convert PKCS#12 in a separate key provisioning step."
+
+[[ability]]
+id = "remote"
+upstream = "JKUFactory and X5UFactory"
+status = "covered"
+tests = ["remote_test.go::TestRemote"]
+
+[[ability]]
+id = "algorithms"
+upstream = "AlgorithmManager and factories"
+status = "diverged"
+reason = "Bind an allowed algorithm to each key instead of dynamically registering algorithms."
+
+[[ability]]
+id = "sign"
+upstream = "JWSBuilder and JWSVerifier HS, RS, PS, ES and EdDSA"
+status = "covered"
+tests = ["flows_test.go::TestSignatures"]
+core = true
+
+[[ability]]
+id = "extended"
+upstream = "ES256K, Ed25519, Ed448 and ML-DSA"
+status = "diverged"
+reason = "ES256K and Ed448 are unavailable in the Go provider."
+
+[[ability]]
+id = "serialize"
+upstream = "Compact, flattened and general JWS with multiple signatures"
+status = "covered"
+tests = ["flows_test.go::TestSignatures"]
+
+[[ability]]
+id = "detached"
+upstream = "Detached and unencoded payloads"
+status = "covered"
+tests = ["flows_test.go::TestSignatures"]
+
+[[ability]]
+id = "encrypt"
+upstream = "JWEBuilder and JWEDecrypter dir, AES-GCM and AES-CBC-HMAC"
+status = "covered"
+tests = ["flows_test.go::TestEncryption"]
+core = true
+
+[[ability]]
+id = "wrap"
+upstream = "AES KW, AES GCM KW and RSA-OAEP"
+status = "covered"
+tests = ["exchange_test.go::TestExchange"]
+
+[[ability]]
+id = "agreement"
+upstream = "ECDH-ES and wrapped variants"
+status = "covered"
+tests = ["agreement_test.go::TestAgreement"]
+
+[[ability]]
+id = "static"
+upstream = "ECDH-SS and wrapped variants"
+status = "diverged"
+reason = "The provider implements ephemeral ECDH-ES. Static ECDH-SS is unavailable."
+
+[[ability]]
+id = "password"
+upstream = "PBES2"
+status = "covered"
+tests = ["exchange_test.go::TestExchange"]
+
+[[ability]]
+id = "recipients"
+upstream = "JWE compact, flattened, general, external AAD and multiple recipients"
+status = "diverged"
+reason = "Select a recipient by index. DecryptWithAAD requires an exact external AAD match."
+
+[[ability]]
+id = "headers"
+upstream = "HeaderCheckerManager and critical parameters"
+status = "diverged"
+reason = "Only protected signing headers are accepted. Key references in tokens cannot initiate network requests."
+
+[[ability]]
+id = "claims"
+upstream = "ClaimCheckerManager, issuer, audience, time and custom checks"
+status = "covered"
+tests = ["flows_test.go::TestPolicy"]
+core = true
+
+[[ability]]
+id = "nested"
+upstream = "NestedTokenBuilder and NestedTokenLoader"
+status = "covered"
+tests = ["laraveljose/config_test.go::TestNested"]
+
+[[ability]]
+id = "commands"
+upstream = "Key management console commands"
+status = "diverged"
+reason = "Applications manage key provisioning separately. The Symfony key management commands are omitted."
+
+[[ability]]
+id = "bundle"
+upstream = "Symfony integration"
+status = "diverged"
+reason = "Symfony services do not apply to Laravel."
+
+[[ability]]
+id = "none"
+upstream = "Optional unsecured signatures"
+status = "diverged"
+reason = "The optional unsecured extension is excluded. Require authenticated signatures."
+
+[[ability]]
+id = "compression"
+upstream = "JWE compression"
+status = "diverged"
+reason = "Version 5 has no compression provider. Reject zip headers."
