@@ -24,7 +24,7 @@ import (
 	j "github.com/go-jose/go-jose/v4"
 )
 
-var unsupportedPBE = errors.New("jose: unsupported PKCS#12 protection algorithm")
+var errUnsupportedPBE = errors.New("jose: unsupported PKCS#12 protection algorithm")
 
 type algorithm = pkix.AlgorithmIdentifier
 type contentInfo struct {
@@ -66,7 +66,7 @@ func (r *storeReader) authenticate(data []byte, der []byte) error {
 		h = sha1.New
 	case "2.16.840.1.101.3.4.2.1":
 	default:
-		return unsupportedPBE
+		return errUnsupportedPBE
 	}
 	if e := r.charge(m.Count); e != nil {
 		return e
@@ -91,11 +91,11 @@ func (r *storeReader) aesParams(params []byte) (cipher.Block, []byte, error) {
 	}
 	var iv []byte
 	if !exactDER(params, &p) || p.KDF.Algorithm.String() != "1.2.840.113549.1.5.12" || !exactDER(p.KDF.Parameters.FullBytes, &k) || !exactDER(p.Encryption.Parameters.FullBytes, &iv) {
-		return nil, nil, unsupportedPBE
+		return nil, nil, errUnsupportedPBE
 	}
 	n := map[string]int{"2.16.840.1.101.3.4.1.2": 16, "2.16.840.1.101.3.4.1.22": 24, "2.16.840.1.101.3.4.1.42": 32}[p.Encryption.Algorithm.String()]
 	if n == 0 || k.Length != 0 && k.Length != n {
-		return nil, nil, unsupportedPBE
+		return nil, nil, errUnsupportedPBE
 	}
 	h := sha256.New
 	switch k.PRF.Algorithm.String() {
@@ -103,7 +103,7 @@ func (r *storeReader) aesParams(params []byte) (cipher.Block, []byte, error) {
 		h = sha1.New
 	case "1.2.840.113549.2.9":
 	default:
-		return nil, nil, unsupportedPBE
+		return nil, nil, errUnsupportedPBE
 	}
 	if e := r.charge(k.Count); e != nil {
 		return nil, nil, e
@@ -129,7 +129,7 @@ func (r *storeReader) parameters(a algorithm) (cipher.Block, []byte, error) {
 	case "1.2.840.113549.1.12.1.5":
 		n = 16
 	default:
-		return nil, nil, unsupportedPBE
+		return nil, nil, errUnsupportedPBE
 	}
 	var p struct {
 		Salt  []byte
@@ -188,7 +188,7 @@ func (r *storeReader) contents(s contentInfo) ([]byte, error) {
 			return r.open(v.Content.Alg, v.Content.Data)
 		}
 	default:
-		return nil, unsupportedPBE
+		return nil, errUnsupportedPBE
 	}
 	return nil, ErrKey
 }
