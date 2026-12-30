@@ -11,7 +11,7 @@ url = "https://github.com/web-token/jwt-library"
 
 [fixtures]
 count = 9
-source = "github.com/bowerbird-si/laravel-rust-jose@f94da406d0eed717d65b0f66b91fce6f27c9f3ea:conformance/fixtures"
+source = "github.com/bowerbird-si/laravel-rust-jose@7370490407ac48f0b88d2217dbbe9fc0f09be037:conformance/fixtures"
 path = "conformance/fixtures"
 
 [parity]

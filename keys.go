@@ -103,7 +103,7 @@ func Bind(k j.JSONWebKey, alg string) (Key, error) {
 				return Key{}, ErrKey
 			}
 		case *ecdsa.PublicKey:
-			if !p.Curve.IsOnCurve(p.X, p.Y) {
+			if _, err := p.ECDH(); err != nil {
 				return Key{}, ErrKey
 			}
 			if !strings.HasPrefix(alg, "ECDH-") && map[int]string{256: "ES256", 384: "ES384", 521: "ES512"}[p.Curve.Params().BitSize] != alg {
