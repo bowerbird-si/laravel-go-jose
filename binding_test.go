@@ -4,10 +4,8 @@ import (
 	"crypto/ecdh"
 	"crypto/ecdsa"
 	"crypto/ed25519"
-	"crypto/elliptic"
 	"crypto/mldsa"
 	"crypto/rsa"
-	"math/big"
 	"testing"
 
 	jose "github.com/bowerbird-si/laravel-go-jose"
@@ -24,7 +22,7 @@ func TestBindingPolicy(t *testing.T) {
 		key any
 	}{
 		{"ES256K", new(secp.PrivateKey)}, {"ES256K", new(secp.PublicKey)}, {"ES256K", secp.NewPublicKey(&one, &one)},
-		{"ES256", new(ecdsa.PrivateKey)}, {"ES256", &ecdsa.PublicKey{Curve: elliptic.P256(), X: big.NewInt(1), Y: big.NewInt(1)}},
+		{"ES256", new(ecdsa.PrivateKey)}, {"ES256", new(ecdsa.PublicKey)},
 		{"RS256", new(rsa.PublicKey)}, {"RS256", (*rsa.PrivateKey)(nil)},
 		{"Ed448", make(ed448.PublicKey, 57)}, {"Ed448", make(ed448.PrivateKey, 114)},
 		{"Ed25519", make(ed25519.PublicKey, 32)}, {"Ed25519", make(ed25519.PrivateKey, 64)},
