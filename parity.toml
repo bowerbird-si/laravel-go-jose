@@ -54,7 +54,7 @@ reason = "Key analysis omits zxcvbn password scoring. Ed25519 diagnostics check 
 id = "files"
 upstream = "PEM, DER, X.509, PKCS#8 and PKCS#12"
 status = "diverged"
-reason = "PKCS#12 import accepts visible certificate bags with a separately encrypted private key."
+reason = "PKCS#12 import requires an authenticated store with one key and bounded derivation counts."
 
 [[ability]]
 id = "remote"
@@ -128,7 +128,7 @@ tests = ["exchange_test.go::TestExchange"]
 id = "recipients"
 upstream = "JWE compact, flattened, general, external AAD and multiple recipients"
 status = "diverged"
-reason = "Select a recipient by index. DecryptWithAAD requires an exact external AAD match."
+reason = "PHP reads external AAD from the JWE. The caller must also supply the expected bytes here."
 
 [[ability]]
 id = "headers"

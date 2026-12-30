@@ -1,100 +1,198 @@
 package jose
 
 import (
+	"crypto"
+	"crypto/aes"
+	"crypto/cipher"
 	"crypto/ecdh"
+	"crypto/rand"
 	"crypto/subtle"
-	"encoding/json"
-	"github.com/lestrrat-go/jwx/v3/jwa"
-	"github.com/lestrrat-go/jwx/v3/jwe"
+	"encoding/binary"
+	"io"
 	"strings"
+
+	jc "github.com/go-jose/go-jose/v4/cipher"
 )
 
 func (k Key) isX() bool { _, ok := extendedPublic(k.jwk().Key).(*ecdh.PublicKey); return ok }
-func (l Limits) encryptX(payload []byte, keys Set, o Encryption) (string, error) {
-	enc, ok := jwa.LookupContentEncryptionAlgorithm(o.Content)
-	if !ok || !validContent(o.Content) {
-		return "", ErrToken
+
+func keyBytes(a string) int {
+	switch a {
+	case "A128GCM", "ECDH-ES+A128KW":
+		return 16
+	case "A192GCM", "ECDH-ES+A192KW":
+		return 24
+	case "A256GCM", "ECDH-ES+A256KW", "A128CBC-HS256":
+		return 32
+	case "A192CBC-HS384":
+		return 48
+	case "A256CBC-HS512":
+		return 64
 	}
-	opts := []jwe.EncryptOption{jwe.WithContentEncryption(enc)}
-	if o.Format != Compact {
-		opts = append(opts, jwe.WithJSON(), jwe.WithLegacyHeaderMerging(false))
-	}
-	if o.AAD != nil {
-		opts = append(opts, jwe.WithAuthenticateData(o.AAD))
-	}
-	for _, k := range keys {
-		a := k.jwk().Algorithm
-		alg, ok := jwa.LookupKeyEncryptionAlgorithm(a)
-		if !ok || len(keys) > 1 && (a == "dir" || a == "ECDH-ES") {
-			return "", ErrKey
-		}
-		if strings.HasPrefix(a, "PBES2") {
-			count := o.Iterations
-			if count == 0 {
-				count = 8192
-			}
-			opts = append(opts, jwe.WithPBES2Count(count))
-		}
-		h := jwe.NewHeaders()
-		if id := k.jwk().KeyID; id != "" {
-			if e := h.Set("kid", id); e != nil {
-				return "", ErrToken
-			}
-		}
-		opts = append(opts, jwe.WithKey(alg, k.verification(), jwe.WithPerRecipientHeaders(h)))
-	}
-	b, e := jwe.Encrypt(payload, opts...)
+	return 0
+}
+
+// RFC 7518 section 4.6.2 uses enc for direct agreement and alg for key wrapping.
+func agreement(priv *ecdh.PrivateKey, pub *ecdh.PublicKey, h object) ([]byte, error) {
+	z, e := priv.ECDH(pub)
 	if e != nil {
-		return "", ErrToken
+		return nil, ErrKey
 	}
-	if o.Format == Compact {
-		return output(string(b), l)
+	defer clear(z)
+	a, _ := h["alg"].(string)
+	if a == "ECDH-ES" {
+		a, _ = h["enc"].(string)
 	}
-	var d object
-	if json.Unmarshal(b, &d) != nil {
-		return "", ErrToken
+	n := keyBytes(a)
+	if n == 0 {
+		return nil, ErrKey
 	}
-	if r, ok := d["recipients"].([]any); ok && o.Format == Flattened && len(r) == 1 {
-		one, ok := r[0].(object)
-		if !ok {
-			return "", ErrToken
-		}
-		delete(d, "recipients")
-		for name, v := range one {
-			d[name] = v
-		}
-	} else if !ok && o.Format == General {
-		one := object{}
-		for _, name := range []string{"header", "encrypted_key"} {
-			if v, ok := d[name]; ok {
-				one[name] = v
-				delete(d, name)
+	field := func(b []byte) []byte { return append(binary.BigEndian.AppendUint32(nil, uint32(len(b))), b...) }
+	var info [2][]byte
+	for i, name := range []string{"apu", "apv"} {
+		if v, ok := h[name]; ok {
+			if decodedSize(v) < 0 {
+				return nil, ErrToken
 			}
+			info[i], _ = raw.DecodeString(v.(string))
 		}
-		d["recipients"] = []object{one}
+	}
+	reader := jc.NewConcatKDF(crypto.SHA256, z, field([]byte(a)), field(info[0]), field(info[1]), binary.BigEndian.AppendUint32(nil, uint32(n*8)), nil)
+	key := make([]byte, n)
+	_, e = io.ReadFull(reader, key)
+	return key, e
+}
+
+func ephemeral(k Key, content string) (object, []byte, error) {
+	priv, e := ecdh.X25519().GenerateKey(rand.Reader)
+	if e != nil {
+		return nil, nil, e
+	}
+	h := object{"alg": k.jwk().Algorithm, "enc": content, "epk": extendedFields(priv.PublicKey())}
+	if id := k.jwk().KeyID; id != "" {
+		h["kid"] = id
+	}
+	key, e := agreement(priv, extendedPublic(k.jwk().Key).(*ecdh.PublicKey), h)
+	return h, key, e
+}
+
+func contentCipher(name string, key []byte) (cipher.AEAD, error) {
+	if !validContent(name) || len(key) != keyBytes(name) {
+		return nil, ErrKey
+	}
+	if strings.HasSuffix(name, "GCM") {
+		b, e := aes.NewCipher(key)
+		if e != nil {
+			return nil, e
+		}
+		return cipher.NewGCM(b)
+	}
+	return jc.NewCBCHMAC(key, aes.NewCipher)
+}
+
+func (l Limits) encryptX(payload []byte, k Key, o Encryption) (string, error) {
+	h, key, e := ephemeral(k, o.Content)
+	if e != nil {
+		return "", e
+	}
+	defer clear(key)
+	cek := key
+	var wrapped []byte
+	if h["alg"] != "ECDH-ES" {
+		b, e := aes.NewCipher(key)
+		if e != nil {
+			return "", e
+		}
+		cek = make([]byte, keyBytes(o.Content))
+		defer clear(cek)
+		rand.Read(cek)
+		wrapped, e = jc.KeyWrap(b, cek)
+		if e != nil {
+			return "", e
+		}
+	}
+	c, e := contentCipher(o.Content, cek)
+	if e != nil {
+		return "", e
+	}
+	iv := make([]byte, c.NonceSize())
+	rand.Read(iv)
+	enc := raw.EncodeToString
+	p := enc([]byte(encode(h)))
+	auth := p
+	d := object{"protected": p, "iv": enc(iv)}
+	if o.AAD != nil {
+		d["aad"] = enc(o.AAD)
+		auth += "." + enc(o.AAD)
+	}
+	sealed := c.Seal(nil, iv, payload, []byte(auth))
+	cut := len(sealed) - c.Overhead()
+	if strings.Contains(o.Content, "CBC") {
+		cut = len(sealed) - len(cek)/2
+	}
+	body, tag := enc(sealed[:cut]), enc(sealed[cut:])
+	if o.Format == Compact {
+		return output(strings.Join([]string{p, enc(wrapped), enc(iv), body, tag}, "."), l)
+	}
+	d["ciphertext"] = body
+	d["tag"] = tag
+	if o.Format == General {
+		d["recipients"] = []object{{"encrypted_key": enc(wrapped)}}
+	} else {
+		d["encrypted_key"] = enc(wrapped)
 	}
 	return output(encode(d), l)
 }
-func (l Limits) decryptX(token string, k Key, aad []byte) ([]byte, error) {
-	alg, ok := jwa.LookupKeyEncryptionAlgorithm(k.jwk().Algorithm)
-	if !ok {
-		return nil, ErrKey
-	}
-	var d object
-	if strings.HasPrefix(strings.TrimSpace(token), "{") {
-		if json.Unmarshal([]byte(token), &d) != nil {
-			return nil, ErrToken
-		}
-	}
-	if has(d, "aad") != (aad != nil) || aad != nil && subtle.ConstantTimeCompare([]byte(d["aad"].(string)), []byte(raw.EncodeToString(aad))) != 1 {
+
+func (l Limits) decryptX(parts []string, h object, k Key, aad []byte, present bool) ([]byte, error) {
+	priv, ok := k.jwk().Key.(*ecdh.PrivateKey)
+	epk, _ := h["epk"].(object)
+	if !ok || epk["kty"] != "OKP" || epk["crv"] != "X25519" || has(epk, "d") || decodedSize(epk["x"]) != 32 || present != (aad != nil) {
 		return nil, ErrToken
 	}
-	b, e := jwe.Decrypt([]byte(token), jwe.WithKey(alg, k.jwk().Key))
+	decode := func(s string) []byte { v, _ := raw.DecodeString(s); return v }
+	pub, e := ecdh.X25519().NewPublicKey(decode(epk["x"].(string)))
 	if e != nil {
 		return nil, ErrToken
 	}
-	if len(b) > l.Plaintext {
+	auth := parts[0]
+	if present {
+		if subtle.ConstantTimeCompare(decode(parts[5]), aad) != 1 {
+			return nil, ErrToken
+		}
+		auth += "." + parts[5]
+	}
+	key, e := agreement(priv, pub, h)
+	if e != nil {
+		return nil, ErrToken
+	}
+	defer clear(key)
+	name := h["enc"].(string)
+	if !validContent(name) || strings.Contains(name, "CBC") && (decodedSize(parts[3]) == 0 || decodedSize(parts[3])%aes.BlockSize != 0) {
+		return nil, ErrToken
+	}
+	if h["alg"] != "ECDH-ES" {
+		b, e := aes.NewCipher(key)
+		if e != nil || decodedSize(parts[1]) != keyBytes(name)+8 {
+			return nil, ErrToken
+		}
+		key, e = jc.KeyUnwrap(b, decode(parts[1]))
+		if e != nil {
+			return nil, ErrToken
+		}
+		defer clear(key)
+	}
+	c, e := contentCipher(name, key)
+	iv := decode(parts[2])
+	if e != nil || len(iv) != c.NonceSize() {
+		return nil, ErrToken
+	}
+	p, e := c.Open(nil, iv, append(decode(parts[3]), decode(parts[4])...), []byte(auth))
+	if e != nil {
+		return nil, ErrToken
+	}
+	if len(p) > l.Plaintext {
 		return nil, ErrSize
 	}
-	return b, nil
+	return p, nil
 }

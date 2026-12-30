@@ -64,9 +64,26 @@ func (l Limits) Encrypt(payload []byte, keys Set, o Encryption) (string, error) 
 		}
 		rs = append(rs, r)
 	}
-	for _, k := range keys {
+	headers := map[int]object{}
+	for i, k := range keys {
 		if k.isX() {
-			return l.encryptX(payload, keys, o)
+			if !validContent(o.Content) {
+				return "", ErrToken
+			}
+			if len(keys) == 1 {
+				return l.encryptX(payload, k, o)
+			}
+			if k.jwk().Algorithm == "ECDH-ES" {
+				return "", ErrKey
+			}
+			h, kek, e := ephemeral(k, o.Content)
+			if e != nil {
+				return "", e
+			}
+			defer clear(kek)
+			delete(h, "enc")
+			headers[i] = h
+			rs[i] = j.Recipient{Algorithm: j.KeyAlgorithm(strings.TrimPrefix(k.jwk().Algorithm, "ECDH-ES+")), Key: kek}
 		}
 	}
 	var enc j.Encrypter
@@ -106,6 +123,9 @@ func (l Limits) Encrypt(payload []byte, keys Set, o Encryption) (string, error) 
 			doc["recipients"] = []object{r}
 		} else {
 			delete(doc, "encrypted_key")
+			for i, h := range headers {
+				doc["recipients"].([]any)[i].(object)["header"] = h
+			}
 		}
 	}
 	return output(encode(doc), l)
@@ -128,6 +148,7 @@ func (l Limits) DecryptWithAAD(token string, k Key, index int, content string, a
 	var h string
 	var parts []string
 	var extra object
+	var present bool
 	parse := j.ParseEncryptedCompact
 	if strings.HasPrefix(strings.TrimSpace(token), "{") {
 		parse = j.ParseEncryptedJSON
@@ -170,6 +191,7 @@ func (l Limits) DecryptWithAAD(token string, k Key, index int, content string, a
 			}
 			parts = append(parts, v)
 		}
+		present = has(d, "aad")
 		token = encode(d)
 	} else {
 		if index != 0 {
@@ -212,7 +234,7 @@ func (l Limits) DecryptWithAAD(token string, k Key, index int, content string, a
 		}
 	}
 	if k.isX() {
-		return l.decryptX(token, k, aad)
+		return l.decryptX(parts, meta, k, aad, present)
 	}
 	msg, e := parse(token, []j.KeyAlgorithm{j.KeyAlgorithm(k.jwk().Algorithm)}, []j.ContentEncryption{j.ContentEncryption(content)})
 	if e != nil {

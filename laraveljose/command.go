@@ -2,21 +2,28 @@ package laraveljose
 
 import (
 	"context"
+	"encoding/json"
 	"flag"
-	jose "github.com/bowerbird-si/laravel-go-jose"
-	"go.laravel.com/console"
+	"fmt"
 	"io"
 	"os"
+
+	jose "github.com/bowerbird-si/laravel-go-jose"
+	"github.com/bowerbird-si/laravel-go-jose/internal/keyfile"
+	"go.laravel.com/console"
 )
 
 type keyCommand struct {
 	action, input, output, kid, alg string
 	bits, count                     int
 	force                           bool
+	operation                       func(*keyCommand, []byte) (string, error)
 }
 
-func (c *keyCommand) Name() string        { return "jose:" + c.action }
+func (c *keyCommand) Name() string { return "jose:" + c.action }
+
 func (c *keyCommand) Description() string { return "JOSE key management: " + c.action }
+
 func (c *keyCommand) Flags(f *flag.FlagSet) {
 	f.StringVar(&c.input, "input", "", "Input file")
 	f.StringVar(&c.output, "output", "", "Output file")
@@ -26,6 +33,7 @@ func (c *keyCommand) Flags(f *flag.FlagSet) {
 	f.IntVar(&c.count, "count", 1, "Keys to generate or retain")
 	f.BoolVar(&c.force, "force", false, "Replace an existing output file")
 }
+
 func (c *keyCommand) Run(_ context.Context, out *console.Console) error {
 	var b []byte
 	if c.input != "" {
@@ -39,7 +47,10 @@ func (c *keyCommand) Run(_ context.Context, out *console.Console) error {
 			return jose.ErrSize
 		}
 	}
-	result, e := jose.KeyCommand(c.action, b, c.kid, c.alg, c.bits, c.count, c.output, c.force)
+	if c.count < 1 || c.count > 128 {
+		return jose.ErrSize
+	}
+	result, e := c.operation(c, b)
 	if e != nil {
 		return e
 	}
@@ -47,4 +58,104 @@ func (c *keyCommand) Run(_ context.Context, out *console.Console) error {
 		out.Line(result)
 	}
 	return nil
+}
+
+func (c *keyCommand) generate(_ []byte) (string, error) {
+	if c.output == "" || c.kid == "" {
+		return "", jose.ErrKey
+	}
+	k, e := jose.Generate(c.kid, c.alg, c.bits)
+	if e != nil {
+		return "", e
+	}
+	return "", k.Save(c.output, c.force)
+}
+
+func (c *keyCommand) generateSet(_ []byte) (string, error) {
+	if c.output == "" || c.kid == "" {
+		return "", jose.ErrKey
+	}
+	var keys jose.Set
+	for i := range c.count {
+		id := c.kid
+		if c.count > 1 {
+			id = fmt.Sprintf("%s-%d", id, i+1)
+		}
+		k, e := jose.Generate(id, c.alg, c.bits)
+		if e != nil {
+			return "", e
+		}
+		keys = append(keys, k)
+	}
+	return "", keys.Save(c.output, c.force)
+}
+
+func (c *keyCommand) rotate(b []byte) (string, error) {
+	if c.output == "" || c.kid == "" {
+		return "", jose.ErrKey
+	}
+	keys, e := jose.ImportSet(b, c.alg)
+	if e != nil {
+		return "", e
+	}
+	k, e := jose.Generate(c.kid, c.alg, c.bits)
+	if e != nil {
+		return "", e
+	}
+	keys, e = keys.Rotate(k, c.count)
+	if e != nil {
+		return "", e
+	}
+	return "", keys.Save(c.output, c.force)
+}
+
+func (c *keyCommand) load(b []byte) (string, error) {
+	k, e := jose.ParseKey(b, c.kid, c.alg)
+	if e != nil {
+		return "", e
+	}
+	return "", k.Save(c.output, c.force)
+}
+
+func (c *keyCommand) analyze(b []byte) (string, error) {
+	v, e := jose.AnalyzeJSON(b)
+	if e != nil {
+		return "", e
+	}
+	data, e := json.Marshal(v)
+	if e != nil {
+		return "", e
+	}
+	return keyfile.Write(string(data), c.output, c.force)
+}
+
+func (c *keyCommand) thumbprint(b []byte) (string, error) {
+	k, e := jose.Import(b, c.alg)
+	if e != nil {
+		return "", e
+	}
+	v, e := k.Thumbprint()
+	if e != nil {
+		return "", e
+	}
+	return keyfile.Write(fmt.Sprintf("%q", v), c.output, c.force)
+}
+
+func (c *keyCommand) public(b []byte) (string, error) {
+	if keys, e := jose.ImportSet(b, c.alg); e == nil {
+		data, e := keys.PublicJSON()
+		if e != nil {
+			return "", e
+		}
+		return keyfile.Write(string(data), c.output, c.force)
+	}
+	k, e := jose.Import(b, c.alg)
+	if e != nil {
+		return "", e
+	}
+	data, e := k.PublicJSON()
+	if e != nil {
+		return "", e
+	}
+	return keyfile.Write(string(data), c.output, c.force)
 }

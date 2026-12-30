@@ -2,10 +2,11 @@ package jose_test
 
 import (
 	"encoding/json"
-	jose "github.com/bowerbird-si/laravel-go-jose"
 	"os"
 	"path/filepath"
 	"testing"
+
+	jose "github.com/bowerbird-si/laravel-go-jose"
 )
 
 func TestNewCurves(t *testing.T) {
@@ -55,6 +56,7 @@ func TestNewCurves(t *testing.T) {
 		})
 	}
 }
+
 func TestMixedRecipients(t *testing.T) {
 	var set jose.Set
 	for _, alg := range []string{"A256KW", "A256GCMKW", "ECDH-ES+A256KW", "PBES2-HS512+A256KW"} {
@@ -75,29 +77,8 @@ func TestMixedRecipients(t *testing.T) {
 		}
 	}
 }
-func TestKeyCommands(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "keys.json")
-	run := func(force bool) error {
-		_, e := jose.KeyCommand("generate-set", nil, "k", "ES256K", 256, 2, path, force)
-		return e
-	}
-	if run(false) != nil || run(false) == nil || run(true) != nil {
-		t.Fatal("output")
-	}
-	info, e := os.Stat(path)
-	if e != nil || info.Mode().Perm() != 0600 {
-		t.Fatal("mode")
-	}
-	b, e := os.ReadFile(path)
-	if e != nil {
-		t.Fatal(e)
-	}
-	if _, e = jose.KeyCommand("rotate", b, "next", "ES256K", 256, 2, path, true); e != nil {
-		t.Fatal(e)
-	}
-	if _, e = jose.KeyCommand("public", b, "", "ES256K", 256, 1, "", false); e != nil {
-		t.Fatal(e)
-	}
+
+func TestAnalysisFindings(t *testing.T) {
 	f, e := jose.AnalyzeJSON([]byte(`{"kty":"oct","k":"AQ","alg":"HS256","use":"sig","kid":"k"}`))
 	if e != nil || len(f) != 2 || f[0].Severity != "high" {
 		t.Fatal("analysis")
@@ -131,6 +112,12 @@ func TestKeyFiles(t *testing.T) {
 			t.Fatal(curve)
 		}
 	}
+	for name, pw := range map[string]string{"legacy": "example", "empty": "", "nocerts": "example"} {
+		_, cert, e := jose.ParsePKCS12(read(name+".p12"), pw, "k", "RS256")
+		if e != nil || (cert == nil) != (name == "nocerts") {
+			t.Fatal(name, e)
+		}
+	}
 	if _, _, e := jose.ParsePKCS12(read("test.p12"), "example", "k", "RS256"); e != nil {
 		t.Fatal(e)
 	}
@@ -153,6 +140,7 @@ func TestX25519Public(t *testing.T) {
 		t.Fatal(e)
 	}
 }
+
 func TestCurveOperations(t *testing.T) {
 	for _, alg := range []string{"ES256K", "Ed448"} {
 		k, e := jose.Generate("a", alg, 256)
@@ -183,6 +171,42 @@ func TestCurveOperations(t *testing.T) {
 		}
 		if _, e = l.Verify(msg, k, 0, []byte("abc"), ""); e != nil {
 			t.Fatal(e)
+		}
+	}
+}
+
+func TestX25519Content(t *testing.T) {
+	l := jose.Limits{}
+	other, e := jose.Generate("kw", "A256KW", 256)
+	if e != nil {
+		t.Fatal(e)
+	}
+	for _, alg := range []string{"ECDH-ES", "ECDH-ES+A256KW"} {
+		k, e := jose.Generate("x", alg, 255)
+		if e != nil {
+			t.Fatal(e)
+		}
+		for _, enc := range []string{"A128GCM", "A192GCM", "A256GCM", "A128CBC-HS256", "A192CBC-HS384", "A256CBC-HS512"} {
+			sets := []jose.Set{{k}}
+			if alg != "ECDH-ES" {
+				sets = append(sets, jose.Set{other, k})
+			}
+			for _, keys := range sets {
+				aad := []byte("orders")
+				token, e := l.Encrypt([]byte("test"), keys, jose.Encryption{Content: enc, Format: jose.General, AAD: aad})
+				if e != nil {
+					t.Fatal(alg, enc, e)
+				}
+				for i, key := range keys {
+					data, e := l.DecryptWithAAD(token, key, i, enc, aad)
+					if e != nil || string(data) != "test" {
+						t.Fatal(alg, enc, i, e)
+					}
+					if _, e = l.DecryptWithAAD(token, key, i, enc, []byte("other")); e == nil {
+						t.Fatal("AAD")
+					}
+				}
+			}
 		}
 	}
 }
