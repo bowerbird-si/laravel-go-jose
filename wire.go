@@ -1,7 +1,9 @@
 package jose
 
 import (
+	"crypto"
 	"crypto/ed25519"
+	"crypto/rsa"
 	"encoding/json"
 	"errors"
 	j "github.com/go-jose/go-jose/v4"
@@ -69,11 +71,16 @@ func encode(v any) string { b, _ := json.Marshal(v); return string(b) }
 func header(s string) (object, error) {
 	b, e := raw.DecodeString(s)
 	var h object
-	if e != nil || raw.EncodeToString(b) != s || !uniqueJSON(b) || json.Unmarshal(b, &h) != nil || h == nil {
+	if e != nil || raw.EncodeToString(b) != s || !uniqueJSON(b) || json.Unmarshal(b, &h) != nil || h == nil || len(h) > 64 {
 		return nil, ErrToken
 	}
 	for _, name := range []string{"zip", "jku", "jwk", "x5u", "x5c"} {
 		if _, ok := h[name]; ok {
+			return nil, ErrToken
+		}
+	}
+	if kid, ok := h["kid"]; ok {
+		if _, ok := kid.(string); !ok {
 			return nil, ErrToken
 		}
 	}
@@ -212,17 +219,17 @@ func (l Limits) Verify(token string, k Key, index int, detached []byte, typ stri
 			if !ok || len(a) > l.Signatures || index < 0 || index >= len(a) {
 				return nil, ErrCount
 			}
-			if d["signature"] != nil || d["protected"] != nil {
+			if has(d, "signature", "protected", "header") {
 				return nil, ErrToken
 			}
 			d, ok = a[index].(object)
-			if !ok {
+			if !ok || has(d, "payload") {
 				return nil, ErrToken
 			}
 		} else if index != 0 {
 			return nil, ErrCount
 		}
-		if d["header"] != nil {
+		if has(d, "header") {
 			return nil, ErrToken
 		}
 		h, _ = d["protected"].(string)
@@ -249,7 +256,7 @@ func (l Limits) Verify(token string, k Key, index int, detached []byte, typ stri
 			return nil, ErrToken
 		}
 	}
-	if v, exists := meta["crit"]; exists || !b64 {
+	if v, exists := meta["crit"]; exists || has(meta, "b64") {
 		if encode(v) != `["b64"]` || meta["b64"] == nil {
 			return nil, ErrToken
 		}
@@ -277,6 +284,18 @@ func (l Limits) Verify(token string, k Key, index int, detached []byte, typ stri
 	if k.jwk.Algorithm == "Ed25519" {
 		public, ok := k.verification().(ed25519.PublicKey)
 		if !ok || !ed25519.Verify(public, signingInput(h, detached, b64), signature) {
+			return nil, ErrToken
+		}
+		return detached, nil
+	}
+	if hash, ok := map[string]crypto.Hash{"PS256": crypto.SHA256, "PS384": crypto.SHA384, "PS512": crypto.SHA512}[k.jwk.Algorithm]; ok {
+		pub, ok := k.verification().(*rsa.PublicKey)
+		if !ok {
+			return nil, ErrKey
+		}
+		digest := hash.New()
+		_, _ = digest.Write(signingInput(h, detached, b64))
+		if rsa.VerifyPSS(pub, hash, digest.Sum(nil), signature, &rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthEqualsHash}) != nil {
 			return nil, ErrToken
 		}
 		return detached, nil

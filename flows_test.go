@@ -93,7 +93,8 @@ func TestPolicy(t *testing.T) {
 	if e != nil || string(b) != `{"keys":[]}` {
 		t.Fatal("shared key published")
 	}
-	c := jose.Claims{Issuer: "i", Audience: "a", Required: []string{"exp"}}
+	issuer, audience := "i", "a"
+	c := jose.Claims{Issuer: &issuer, Audience: &audience, Required: []string{"exp"}}
 	for _, v := range []string{`{}`, `{"iss":"i","aud":"a","exp":1}`, `{"iss":"i","aud":"a","exp":"3"}`} {
 		if _, e = c.Validate([]byte(v), time.Unix(1, 0)); e == nil {
 			t.Fatal(v)

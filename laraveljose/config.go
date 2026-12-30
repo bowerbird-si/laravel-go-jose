@@ -3,6 +3,7 @@ package laraveljose
 
 import (
 	"net/http"
+	"strings"
 	"time"
 
 	jose "github.com/bowerbird-si/laravel-go-jose"
@@ -11,6 +12,8 @@ import (
 
 // Profile binds application policy to a named key set.
 type Profile struct {
+	// AllowMissingExpiration keeps exp optional while still checking it when present.
+	AllowMissingExpiration         bool
 	Keys                           jose.Set
 	Signature, Management, Content string
 	Claims                         jose.Claims
@@ -28,6 +31,12 @@ func (c Config) Register(app *laravel.Registrar) error {
 			return jose.ErrKey
 		}
 		p.Keys = append(jose.Set(nil), p.Keys...)
+		for _, field := range []**string{&p.Claims.Issuer, &p.Claims.Audience, &p.Claims.Subject} {
+			if *field != nil {
+				value := **field
+				*field = &value
+			}
+		}
 		p.Claims.Required = append([]string(nil), p.Claims.Required...)
 		profiles[name] = p
 	}
@@ -55,9 +64,15 @@ func (s Service) Verify(name, kid, token string, now time.Time) (map[string]any,
 	if e != nil {
 		return nil, e
 	}
+	if strings.HasPrefix(strings.TrimSpace(token), "{") {
+		return nil, jose.ErrToken
+	}
 	b, e := p.Limits.Verify(token, k, 0, nil, "JWT")
 	if e != nil {
 		return nil, e
+	}
+	if !p.AllowMissingExpiration {
+		p.Claims.Required = append([]string{"exp"}, p.Claims.Required...)
 	}
 	return p.Claims.Validate(b, now)
 }
@@ -78,6 +93,9 @@ func (s Service) Decrypt(name, kid, token string) ([]byte, error) {
 	k, e := p.Keys.Select(kid, "enc", p.Management)
 	if e != nil {
 		return nil, e
+	}
+	if strings.HasPrefix(strings.TrimSpace(token), "{") {
+		return nil, jose.ErrToken
 	}
 	return p.Limits.Decrypt(token, k, 0, p.Content)
 }

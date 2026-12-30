@@ -1,6 +1,7 @@
 package jose_test
 
 import (
+	"bytes"
 	"context"
 	jose "github.com/bowerbird-si/laravel-go-jose"
 	"net/http"
@@ -18,6 +19,7 @@ func TestRemote(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
+	data = bytes.Replace(data, []byte("[{"), []byte(`[{"kty":"other"},{`), 1)
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(data) }))
 	defer server.Close()
 	keys, e := jose.Fetch(context.Background(), server.Client(), server.URL, "ES256", false)

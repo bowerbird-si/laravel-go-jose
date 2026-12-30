@@ -79,7 +79,7 @@ core = true
 id = "extended"
 upstream = "ES256K, Ed25519, Ed448 and ML-DSA"
 status = "diverged"
-reason = "ES256K and Ed448 are unavailable in the Go provider."
+reason = "ES256K, Ed448 and X25519 are unavailable in the Go provider."
 
 [[ability]]
 id = "serialize"
@@ -172,3 +172,9 @@ id = "compression"
 upstream = "JWE compression"
 status = "diverged"
 reason = "Version 5 has no compression provider. Reject zip headers."
+
+[[ability]]
+id = "expiration"
+upstream = "ExpirationTimeChecker and mandatory JWT claims"
+status = "diverged"
+reason = "Laravel profiles require exp by default and accept compact tokens only. The core leaves exp optional. Expiration starts at the stated instant."

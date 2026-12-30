@@ -1,6 +1,7 @@
 package jose
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"math"
@@ -9,7 +10,8 @@ import (
 
 // Claims configures mandatory fields, clock skew and application checks.
 type Claims struct {
-	Issuer, Audience, Subject string
+	// Nil leaves a field unchecked. A pointer to an empty string requires an empty value.
+	Issuer, Audience, Subject *string
 	Required                  []string
 	Leeway                    time.Duration
 	Check                     func(map[string]any) error
@@ -21,7 +23,9 @@ var ErrClaims = errors.New("jose: invalid JWT claims")
 // Validate checks authenticated JSON claims against the supplied clock.
 func (c Claims) Validate(data []byte, now time.Time) (map[string]any, error) {
 	var m map[string]any
-	if !uniqueJSON(data) || json.Unmarshal(data, &m) != nil || m == nil || c.Leeway < 0 {
+	d := json.NewDecoder(bytes.NewReader(data))
+	d.UseNumber()
+	if !uniqueJSON(data) || d.Decode(&m) != nil || m == nil || c.Leeway < 0 {
 		return nil, ErrClaims
 	}
 	for _, name := range c.Required {
@@ -29,40 +33,41 @@ func (c Claims) Validate(data []byte, now time.Time) (map[string]any, error) {
 			return nil, ErrClaims
 		}
 	}
-	for name, want := range map[string]string{"iss": c.Issuer, "sub": c.Subject} {
+	for name, want := range map[string]*string{"iss": c.Issuer, "sub": c.Subject} {
 		if v, ok := m[name]; ok {
 			if _, ok := v.(string); !ok {
 				return nil, ErrClaims
 			}
 		}
-		if want != "" && m[name] != want {
+		if want != nil && m[name] != *want {
 			return nil, ErrClaims
 		}
 	}
-	if aud, ok := m["aud"]; ok || c.Audience != "" {
+	if aud, ok := m["aud"]; ok || c.Audience != nil {
 		found := false
 		switch a := aud.(type) {
 		case string:
-			found = a == c.Audience
+			found = c.Audience != nil && a == *c.Audience
 		case []any:
 			for _, v := range a {
 				s, ok := v.(string)
 				if !ok {
 					return nil, ErrClaims
 				}
-				found = found || s == c.Audience
+				found = found || c.Audience != nil && s == *c.Audience
 			}
 		default:
 			return nil, ErrClaims
 		}
-		if c.Audience != "" && !found {
+		if c.Audience != nil && !found {
 			return nil, ErrClaims
 		}
 	}
 	for _, name := range []string{"exp", "nbf", "iat"} {
 		if value, ok := m[name]; ok {
-			n, ok := value.(float64)
-			if !ok || math.Abs(n) > 9007199254740991 {
+			num, ok := value.(json.Number)
+			n, err := num.Float64()
+			if !ok || err != nil || math.Abs(n) > 9007199254740991 {
 				return nil, ErrClaims
 			}
 			t := float64(now.Unix()) + float64(now.Nanosecond())/1e9

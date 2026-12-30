@@ -18,6 +18,7 @@ import (
 	"fmt"
 	j "github.com/go-jose/go-jose/v4"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strings"
@@ -30,12 +31,32 @@ var ErrKey = errors.New("jose: provide one key pinned to the requested algorithm
 
 // Key binds a JWK to one application-approved algorithm, for example HS256.
 type Key struct {
-	jwk j.JSONWebKey
-	ops []string
+	jwk     j.JSONWebKey
+	ops     []string
+	content string
 }
 
-// Bind assigns trusted policy to JWK material. Existing restrictions must agree.
+// Format prints only the public key identifier and algorithm.
+func (k Key) Format(state fmt.State, _ rune) {
+	_, _ = fmt.Fprintf(state, "Key(%q, %q)", k.jwk.KeyID, k.jwk.Algorithm)
+}
+
+// LogValue returns only public metadata for structured logging.
+func (k Key) LogValue() slog.Value {
+	return slog.GroupValue(slog.String("kid", k.jwk.KeyID), slog.String("alg", k.jwk.Algorithm))
+}
+
+// Bind accepts trusted material. go-jose does not retain key_ops. Use Import for JSON.
+// Existing restrictions must agree with the requested policy.
 func Bind(k j.JSONWebKey, alg string) (Key, error) {
+	content := ""
+	if alg == "dir" && k.Algorithm != "" && k.Algorithm != "dir" {
+		if !validContent(k.Algorithm) {
+			return Key{}, ErrKey
+		}
+		content = k.Algorithm
+		k.Algorithm = "dir"
+	}
 	if k.Algorithm != "" && k.Algorithm != alg {
 		return Key{}, ErrKey
 	}
@@ -66,12 +87,25 @@ func Bind(k j.JSONWebKey, alg string) (Key, error) {
 		if !k.Valid() {
 			return Key{}, ErrKey
 		}
+		if key, ok := k.Key.(*ecdsa.PrivateKey); ok {
+			private, e := key.ECDH()
+			if e != nil {
+				return Key{}, ErrKey
+			}
+			public, e := key.PublicKey.ECDH()
+			if e != nil || !private.PublicKey().Equal(public) {
+				return Key{}, ErrKey
+			}
+		}
 		switch p := k.Public().Key.(type) {
 		case *rsa.PublicKey:
-			if p.N.BitLen() < 2048 || p.N.BitLen() > 4096 || !strings.HasPrefix(alg, "RS") && !strings.HasPrefix(alg, "PS") {
+			if p.E < 3 || p.E%2 == 0 || p.N.BitLen() < 2048 || p.N.BitLen() > 4096 || !strings.HasPrefix(alg, "RS") && !strings.HasPrefix(alg, "PS") {
 				return Key{}, ErrKey
 			}
 		case *ecdsa.PublicKey:
+			if !p.Curve.IsOnCurve(p.X, p.Y) {
+				return Key{}, ErrKey
+			}
 			if !strings.HasPrefix(alg, "ECDH-") && map[int]string{256: "ES256", 384: "ES384", 521: "ES512"}[p.Curve.Params().BitSize] != alg {
 				return Key{}, ErrKey
 			}
@@ -89,7 +123,7 @@ func Bind(k j.JSONWebKey, alg string) (Key, error) {
 	}
 	k.Algorithm = alg
 	k.Use = use
-	return Key{jwk: k}, nil
+	return Key{jwk: k, content: content}, nil
 }
 
 // Secret copies a shared secret into an oct JWK.
@@ -105,6 +139,18 @@ func Import(data []byte, alg string) (Key, error) {
 	}
 	if len(data) > 1<<20 || !uniqueJSON(data) || json.Unmarshal(data, &k) != nil || json.Unmarshal(data, &meta) != nil {
 		return Key{}, ErrKey
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(data, &fields) != nil {
+		return Key{}, ErrKey
+	}
+	for _, name := range []string{"alg", "use", "kid"} {
+		if v, ok := fields[name]; ok {
+			var s *string
+			if json.Unmarshal(v, &s) != nil || s == nil || name != "kid" && *s == "" {
+				return Key{}, ErrKey
+			}
+		}
 	}
 	key, err := Bind(k, alg)
 	if meta.Ops != nil && (json.Unmarshal(meta.Ops, &key.ops) != nil || len(key.ops) == 0) {
@@ -154,7 +200,7 @@ func Generate(kid, alg string, bits int) (Key, error) {
 // ParseKey accepts PEM or DER for PKCS#1, SEC1, PKCS#8, SPKI or a certificate.
 // Certificate trust and hostname checks belong to the caller.
 func ParseKey(data []byte, kid, alg string) (Key, error) {
-	if len(data) > 1<<20 {
+	if len(data) > 64<<10 {
 		return Key{}, ErrKey
 	}
 	if b, _ := pem.Decode(data); b != nil {
@@ -211,7 +257,7 @@ func (k Key) Public() (Key, error) {
 	if !v.IsPublic() {
 		return Key{}, ErrKey
 	}
-	return Key{v, k.ops}, nil
+	return Key{jwk: v, ops: k.ops}, nil
 }
 
 // Set is a JWKSet in rotation order, newest key first.
@@ -310,11 +356,24 @@ func Fetch(ctx context.Context, client *http.Client, endpoint, alg string, certi
 	}
 	var set Set
 	for _, v := range doc.Keys {
+		var fields object
+		if json.Unmarshal(v, &fields) != nil {
+			continue
+		}
+		if has(fields, "k", "d", "p", "q", "dp", "dq", "qi", "oth", "priv") {
+			return nil, ErrKey
+		}
 		k, e := Import(v, alg)
-		if e != nil || !k.jwk.IsPublic() {
+		if e != nil {
+			continue
+		}
+		if !k.jwk.IsPublic() {
 			return nil, ErrKey
 		}
 		set = append(set, k)
+	}
+	if len(set) == 0 {
+		return nil, ErrKey
 	}
 	return set, nil
 }

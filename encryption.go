@@ -22,6 +22,9 @@ func (k Key) permitsEncryption(write bool) bool {
 	}
 	switch {
 	case k.jwk.Algorithm == "dir" || strings.HasPrefix(k.jwk.Algorithm, "RSA"):
+		if strings.HasPrefix(k.jwk.Algorithm, "RSA") && k.allows(op) {
+			return true
+		}
 		op = "encrypt"
 		if !write {
 			op = "decrypt"
@@ -46,7 +49,7 @@ func (l Limits) Encrypt(payload []byte, keys Set, o Encryption) (string, error) 
 	}
 	var rs []j.Recipient
 	for _, k := range keys {
-		if k.jwk.Use != "enc" || !k.permitsEncryption(true) {
+		if k.jwk.Use != "enc" || !k.permitsEncryption(true) || k.content != "" && k.content != o.Content {
 			return "", ErrKey
 		}
 		r := j.Recipient{Algorithm: j.KeyAlgorithm(k.jwk.Algorithm), Key: k.verification(), KeyID: k.jwk.KeyID}
@@ -114,16 +117,17 @@ func (l Limits) DecryptWithAAD(token string, k Key, index int, content string, a
 	if len(token) > l.Bytes {
 		return nil, ErrSize
 	}
-	if k.jwk.Use != "enc" || !k.permitsEncryption(false) {
+	if k.jwk.Use != "enc" || !k.permitsEncryption(false) || k.content != "" && k.content != content {
 		return nil, ErrKey
 	}
 	var h string
+	var parts []string
 	var extra object
 	parse := j.ParseEncryptedCompact
 	if strings.HasPrefix(strings.TrimSpace(token), "{") {
 		parse = j.ParseEncryptedJSON
 		var d object
-		if !uniqueJSON([]byte(token)) || json.Unmarshal([]byte(token), &d) != nil || d["unprotected"] != nil {
+		if !uniqueJSON([]byte(token)) || json.Unmarshal([]byte(token), &d) != nil || has(d, "unprotected", "payload", "signature", "signatures") {
 			return nil, ErrToken
 		}
 		if v, ok := d["recipients"]; ok {
@@ -137,7 +141,7 @@ func (l Limits) DecryptWithAAD(token string, k Key, index int, content string, a
 				one = object{}
 				ok = true
 			}
-			if !ok || d["header"] != nil || d["encrypted_key"] != nil {
+			if !ok || has(d, "header", "encrypted_key") {
 				return nil, ErrToken
 			}
 			delete(d, "recipients")
@@ -151,15 +155,29 @@ func (l Limits) DecryptWithAAD(token string, k Key, index int, content string, a
 		}
 		h, _ = d["protected"].(string)
 		extra, _ = d["header"].(object)
+		if has(d, "header") && len(extra) == 0 {
+			return nil, ErrToken
+		}
+		for _, name := range []string{"protected", "encrypted_key", "iv", "ciphertext", "tag", "aad"} {
+			v, ok := d[name].(string)
+			if !ok && (has(d, name) || name != "encrypted_key" && name != "aad") {
+				return nil, ErrToken
+			}
+			parts = append(parts, v)
+		}
 		token = encode(d)
 	} else {
 		if index != 0 {
 			return nil, ErrCount
 		}
-		h, _, _ = strings.Cut(token, ".")
+		parts = strings.SplitN(token, ".", 6)
+		if len(parts) != 5 {
+			return nil, ErrToken
+		}
+		h = parts[0]
 	}
 	meta, e := header(h)
-	if e != nil || meta["enc"] != content {
+	if e != nil || meta["enc"] != content || len(meta)+len(extra) > 64 {
 		return nil, ErrToken
 	}
 	for name, v := range extra {
@@ -173,10 +191,16 @@ func (l Limits) DecryptWithAAD(token string, k Key, index int, content string, a
 			return nil, ErrToken
 		}
 	}
-	if meta["alg"] != k.jwk.Algorithm || meta["crit"] != nil || meta["kid"] != nil && meta["kid"] != k.jwk.KeyID {
+	if meta["alg"] != k.jwk.Algorithm || has(meta, "crit") || has(meta, "kid") && meta["kid"] != k.jwk.KeyID {
+		return nil, ErrToken
+	}
+	if !validParts(parts, meta, k.jwk.Algorithm, content) {
 		return nil, ErrToken
 	}
 	if strings.HasPrefix(k.jwk.Algorithm, "PBES2") {
+		if decodedSize(meta["p2s"]) < 8 {
+			return nil, ErrToken
+		}
 		n, ok := meta["p2c"].(float64)
 		if !ok || n < 1000 || n > float64(l.Iterations) {
 			return nil, ErrIterations
@@ -198,4 +222,46 @@ func (l Limits) DecryptWithAAD(token string, k Key, index int, content string, a
 		return nil, ErrSize
 	}
 	return p, nil
+}
+
+func validContent(name string) bool {
+	switch name {
+	case "A128GCM", "A192GCM", "A256GCM", "A128CBC-HS256", "A192CBC-HS384", "A256CBC-HS512":
+		return true
+	}
+	return false
+}
+
+func decodedSize(value any) int {
+	s, ok := value.(string)
+	if !ok {
+		return -1
+	}
+	b, e := raw.DecodeString(s)
+	if e != nil || raw.EncodeToString(b) != s {
+		return -1
+	}
+	return len(b)
+}
+
+func validParts(parts []string, h object, alg, content string) bool {
+	if (alg == "dir" || alg == "ECDH-ES") && parts[1] != "" {
+		return false
+	}
+	if strings.HasSuffix(alg, "GCMKW") && (decodedSize(h["iv"]) != 12 || decodedSize(h["tag"]) != 16) {
+		return false
+	}
+	size := 16
+	switch content {
+	case "A192CBC-HS384":
+		size = 24
+	case "A256CBC-HS512":
+		size = 32
+	}
+	for i, s := range parts {
+		if n := decodedSize(s); n < 0 || i == 4 && n != size {
+			return false
+		}
+	}
+	return true
 }

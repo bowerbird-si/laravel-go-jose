@@ -52,16 +52,17 @@ Follows [web-token/jwt-library](https://github.com/web-token/jwt-library) 5.0.0 
 
 | Parity level | Abilities | Covered | Diverged | Planned | PHP fixtures | Last verified |
 | --- | --- | --- | --- | --- | --- | --- |
-| core | 25 | 14 | 11 | 0 | 9 | 2026-12-30 |
+| core | 26 | 14 | 12 | 0 | 9 | 2026-12-30 |
 
 Every ability is listed in [`parity.toml`](https://github.com/bowerbird-si/laravel-go-jose/blob/main/parity.toml), with the tests that cover it or the reason it differs.
 <!-- /kit:parity -->
 
 ## Differences from PHP
 
+- Laravel profiles require exp by default and accept compact tokens only. The core leaves exp optional. Expiration starts at the stated instant.
 - Set analysis reports absent and repeated IDs. The PHP analyzer catalog and password strength scoring are unavailable.
 - Use PEM, DER or X.509. Convert PKCS#12 in a separate key provisioning step.
-- ES256K and Ed448 are unavailable in the Go provider.
+- ES256K, Ed448 and X25519 are unavailable in the Go provider.
 - The provider implements ephemeral ECDH-ES. Static ECDH-SS is unavailable.
 - Applications manage key provisioning separately. The Symfony key management commands are omitted.
 - Symfony services do not apply to Laravel.
@@ -86,7 +87,7 @@ See the [guide](https://github.com/bowerbird-si/laravel-go-jose/blob/main/docs/i
 <!-- /kit:compatibility -->
 
 <!-- kit:counts -->
-14 tests · 9 PHP fixtures · 2 fuzz targets (counted by `kit readme`)
+20 tests · 9 PHP fixtures · 2 fuzz targets (counted by `kit readme`)
 <!-- /kit:counts -->
 
 <!-- kit:related -->

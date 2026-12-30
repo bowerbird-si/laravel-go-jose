@@ -18,9 +18,10 @@ For encryption select dir, RSA-OAEP or RSA-OAEP-256, AES key wrap, AES-GCM key w
 
 ## Differences from PHP
 
+- Laravel profiles require exp by default and accept compact tokens only. The core leaves exp optional. Expiration starts at the stated instant.
 - Set analysis reports absent and repeated IDs. The PHP analyzer catalog and password strength scoring are unavailable.
 - Use PEM, DER or X.509. Convert PKCS#12 in a separate key provisioning step.
-- ES256K and Ed448 are unavailable in the Go provider.
+- ES256K, Ed448 and X25519 are unavailable in the Go provider.
 - The provider implements ephemeral ECDH-ES. Static ECDH-SS is unavailable.
 - Applications manage key provisioning separately. The Symfony key management commands are omitted.
 - Symfony services do not apply to Laravel.
@@ -37,3 +38,11 @@ For encryption select dir, RSA-OAEP or RSA-OAEP-256, AES key wrap, AES-GCM key w
 - [oauth2-server](https://github.com/bowerbird-si/laravel-go-oauth2-server) issues access tokens and implements OAuth grants.
 
 Use JOSE directly when the application owns the message format and needs to exchange signed or encrypted data with another service. The provider handles PEM and DER import without a second certificate stack.
+
+## Profile policy
+
+Use `AllowMissingExpiration` only when your application allows a missing expiration. An explicit requirement for `exp` still applies. Present `exp`, `nbf` and `iat` values are always checked, including fractional seconds. At zero leeway a token expires exactly at `exp`. PHP checks for a later clock reading. Set issuer and audience separately for each application.
+
+A direct key may identify its content algorithm in `alg`. Import it under `dir` and select that same content algorithm for both operations. RSA key management accepts `wrapKey` or `encrypt` for sending and `unwrapKey` or `decrypt` for receiving.
+
+Use `Import` for JWK documents with `key_ops`. The go-jose type passed to `Bind` has already discarded that field. `ParseKey` accepts up to 64 KiB of PEM or DER. Claim numbers are `json.Number`. Use the original decimal string for IDs outside the signed 64-bit range. Issuer, subject and audience are string pointers. Only `nil` skips a comparison.
