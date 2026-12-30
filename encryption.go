@@ -119,7 +119,9 @@ func (l Limits) DecryptWithAAD(token string, k Key, index int, content string, a
 	}
 	var h string
 	var extra object
+	parse := j.ParseEncryptedCompact
 	if strings.HasPrefix(strings.TrimSpace(token), "{") {
+		parse = j.ParseEncryptedJSON
 		var d object
 		if !uniqueJSON([]byte(token)) || json.Unmarshal([]byte(token), &d) != nil || d["unprotected"] != nil {
 			return nil, ErrToken
@@ -180,7 +182,7 @@ func (l Limits) DecryptWithAAD(token string, k Key, index int, content string, a
 			return nil, ErrIterations
 		}
 	}
-	msg, e := j.ParseEncrypted(token, []j.KeyAlgorithm{j.KeyAlgorithm(k.jwk.Algorithm)}, []j.ContentEncryption{j.ContentEncryption(content)})
+	msg, e := parse(token, []j.KeyAlgorithm{j.KeyAlgorithm(k.jwk.Algorithm)}, []j.ContentEncryption{j.ContentEncryption(content)})
 	if e != nil {
 		return nil, ErrToken
 	}

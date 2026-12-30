@@ -90,6 +90,9 @@ See the [guide](https://github.com/bowerbird-si/laravel-go-jose/blob/main/docs/i
 <!-- /kit:counts -->
 
 <!-- kit:related -->
+## Related packages
+
+- [`laravel-rust-jose`](https://github.com/bowerbird-si/laravel-rust-jose): the Rust version of this package.
 <!-- /kit:related -->
 
 ## Contributing
