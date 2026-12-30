@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/x509"
+	"encoding/json"
 	"encoding/pem"
 	"os"
 	"path/filepath"
@@ -37,7 +38,24 @@ func TestArtisan(t *testing.T) {
 	call(true, "generate", "--kid", "b", "--output", one)
 	call(false, "generate", "--kid", "b", "--output", one, "--force")
 	call(false, "generate-set", "--kid", "a", "--count", "2", "--output", set)
+	read := func() []json.RawMessage {
+		data, e := os.ReadFile(set)
+		var d struct{ Keys []json.RawMessage }
+		if e != nil || json.Unmarshal(data, &d) != nil {
+			t.Fatal("read set")
+		}
+		return d.Keys
+	}
+	old := read()
+	call(false, "rotate", "--input", set, "--kid", "next", "--output", set, "--force")
+	next := read()
+	if len(next) != 3 || !bytes.Equal(old[0], next[1]) || !bytes.Equal(old[1], next[2]) {
+		t.Fatal("rotation order")
+	}
 	call(false, "rotate", "--input", set, "--kid", "b", "--count", "2", "--output", set, "--force")
+	if len(read()) != 2 {
+		t.Fatal("count")
+	}
 	for _, name := range []string{"public", "thumbprint", "analyze"} {
 		call(false, name, "--input", one)
 	}

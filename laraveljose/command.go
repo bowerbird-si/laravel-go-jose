@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strconv"
 
 	jose "github.com/bowerbird-si/laravel-go-jose"
 	"github.com/bowerbird-si/laravel-go-jose/internal/keyfile"
@@ -16,7 +17,7 @@ import (
 type keyCommand struct {
 	action, input, output, kid, alg string
 	bits, count                     int
-	force                           bool
+	force, explicit                 bool
 	operation                       func(*keyCommand, []byte) (string, error)
 }
 
@@ -30,7 +31,18 @@ func (c *keyCommand) Flags(f *flag.FlagSet) {
 	f.StringVar(&c.kid, "kid", "", "Key identifier")
 	f.StringVar(&c.alg, "alg", "", "Allowed algorithm")
 	f.IntVar(&c.bits, "bits", 256, "Key size")
-	f.IntVar(&c.count, "count", 1, "Keys to generate or retain")
+	c.explicit = false
+	count := 1
+	if c.action == "rotate" {
+		count = 128
+	}
+	c.count = count
+	f.Func("count", "Keys to generate or retain (rotation keeps all by default)", func(s string) error {
+		n, e := strconv.Atoi(s)
+		c.explicit = true
+		c.count = n
+		return e
+	})
 	f.BoolVar(&c.force, "force", false, "Replace an existing output file")
 }
 
@@ -101,6 +113,9 @@ func (c *keyCommand) rotate(b []byte) (string, error) {
 	k, e := jose.Generate(c.kid, c.alg, c.bits)
 	if e != nil {
 		return "", e
+	}
+	if !c.explicit && len(keys) >= 128 {
+		return "", jose.ErrSize
 	}
 	keys, e = keys.Rotate(k, c.count)
 	if e != nil {

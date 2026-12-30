@@ -1,6 +1,7 @@
 package jose
 
 import (
+	"bytes"
 	"context"
 	"crypto"
 	"crypto/ecdsa"
@@ -11,16 +12,19 @@ import (
 	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/x509"
+	"encoding/asn1"
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"filippo.io/edwards25519"
 	"fmt"
 	j "github.com/go-jose/go-jose/v4"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
+	"reflect"
 	"strings"
 )
 
@@ -62,6 +66,10 @@ func (k Key) LogValue() slog.Value {
 // Bind accepts trusted material. go-jose does not retain key_ops. Use Import for JSON.
 // Existing restrictions must agree with the requested policy.
 func Bind(k j.JSONWebKey, alg string) (Key, error) {
+	v := reflect.ValueOf(k.Key)
+	if !v.IsValid() || v.Kind() == reflect.Pointer && (v.IsNil() || v.Elem().IsZero()) {
+		return Key{}, ErrKey
+	}
 	content := ""
 	if alg == "dir" && k.Algorithm != "" && k.Algorithm != "dir" {
 		if !validContent(k.Algorithm) {
@@ -105,7 +113,27 @@ func Bind(k j.JSONWebKey, alg string) (Key, error) {
 		if !k.Valid() {
 			return Key{}, ErrKey
 		}
-		if key, ok := k.Key.(*ecdsa.PrivateKey); ok {
+		switch key := k.Key.(type) {
+		case *rsa.PrivateKey:
+			if key.N.BitLen() > 4096 {
+				return Key{}, ErrKey
+			}
+			for _, prime := range key.Primes {
+				if prime == nil || prime.Sign() <= 0 {
+					return Key{}, ErrKey
+				}
+			}
+			if key.Validate() != nil {
+				return Key{}, ErrKey
+			}
+		case ed25519.PrivateKey:
+			if !key.Equal(ed25519.NewKeyFromSeed(key.Seed())) {
+				return Key{}, ErrKey
+			}
+			k.Key = ed25519.PrivateKey(bytes.Clone(key))
+		case ed25519.PublicKey:
+			k.Key = ed25519.PublicKey(bytes.Clone(key))
+		case *ecdsa.PrivateKey:
 			private, e := key.ECDH()
 			if e != nil {
 				return Key{}, ErrKey
@@ -117,7 +145,7 @@ func Bind(k j.JSONWebKey, alg string) (Key, error) {
 		}
 		switch p := k.Public().Key.(type) {
 		case *rsa.PublicKey:
-			if p.E < 3 || p.E%2 == 0 || p.N.BitLen() < 2048 || p.N.BitLen() > 4096 || !strings.HasPrefix(alg, "RS") && !strings.HasPrefix(alg, "PS") {
+			if p.N.Sign() <= 0 || p.N.Bit(0) == 0 || p.E > 2147483647 || p.E < 3 || p.E%2 == 0 || p.N.BitLen() < 2048 || p.N.BitLen() > 4096 || !strings.HasPrefix(alg, "RS") && !strings.HasPrefix(alg, "PS") {
 				return Key{}, ErrKey
 			}
 		case *ecdsa.PublicKey:
@@ -128,6 +156,10 @@ func Bind(k j.JSONWebKey, alg string) (Key, error) {
 				return Key{}, ErrKey
 			}
 		case ed25519.PublicKey:
+			point, e := new(edwards25519.Point).SetBytes(p)
+			if e != nil || !bytes.Equal(point.Bytes(), p) || new(edwards25519.Point).MultByCofactor(point).Equal(edwards25519.NewIdentityPoint()) == 1 {
+				return Key{}, ErrKey
+			}
 			if alg != "EdDSA" && alg != "Ed25519" {
 				return Key{}, ErrKey
 			}
@@ -236,8 +268,16 @@ func ParseKey(data []byte, kid, alg string) (Key, error) {
 	if len(data) > 64<<10 {
 		return Key{}, ErrKey
 	}
-	if b, _ := pem.Decode(data); b != nil {
+	if bytes.HasPrefix(data, []byte("-----BEGIN ")) {
+		b, rest := pem.Decode(data)
+		if b == nil || len(bytes.TrimSpace(rest)) != 0 || bytes.Count(data, []byte("-----BEGIN ")) != 1 {
+			return Key{}, ErrKey
+		}
 		data = b.Bytes
+	}
+	var sequence asn1.RawValue
+	if !exactDER(data, &sequence) || sequence.Tag != asn1.TagSequence {
+		return Key{}, ErrKey
 	}
 	if alg == "ES256K" || alg == "Ed448" {
 		return parseExtended(data, kid, alg)

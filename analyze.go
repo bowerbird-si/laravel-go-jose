@@ -70,7 +70,8 @@ func AnalyzeJSON(data []byte) ([]Finding, error) {
 		add("medium", `The algorithm "EdDSA" is deprecated. Use the fully-specified "%s" algorithm instead.`, r)
 	}
 	if u, ok := m["use"]; ok && u != "sig" && u != "enc" {
-		high(`The parameter "use" has an unsupported value "%v". Please use "sig" (signature) or "enc" (encryption).`, u)
+		value, _ := u.(string)
+		high(`The parameter "use" has an unsupported value "%s". Please use "sig" (signature) or "enc" (encryption).`, value)
 	}
 	if v, ok := m["key_ops"]; ok {
 		ops, ok := v.([]any)

@@ -2,6 +2,7 @@ package jose_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -108,6 +109,18 @@ func TestKeyFiles(t *testing.T) {
 			t.Fatal(curve, e)
 		}
 		x, e := a.Thumbprint()
+		if curve != "X25519" {
+			for _, mode := range []string{"default", "legacy"} {
+				loaded, cert, err := jose.ParsePKCS12(read(curve+"-"+mode+".p12"), "example", "k", alg)
+				if err != nil || cert == nil || cert.PublicKey == nil {
+					t.Fatal(curve, mode, err)
+				}
+				id, err := loaded.Thumbprint()
+				if err != nil || id != x {
+					t.Fatal(curve, mode)
+				}
+			}
+		}
 		y, err := p.Thumbprint()
 		if e != nil || err != nil || x != y {
 			t.Fatal(curve)
@@ -210,6 +223,41 @@ func TestX25519Content(t *testing.T) {
 						t.Fatal("AAD")
 					}
 				}
+			}
+		}
+	}
+}
+
+// JOSE_TWIN points to a private, temporary exchange directory shared with the Rust test.
+func TestPasswordExchange(t *testing.T) {
+	l := jose.Limits{}
+	for _, alg := range []string{"PBES2-HS256+A128KW", "PBES2-HS384+A192KW", "PBES2-HS512+A256KW"} {
+		k, e := jose.Secret([]byte("test password for twins"), "pair", alg)
+		if e != nil {
+			t.Fatal(e)
+		}
+		for i, f := range []jose.Format{jose.Compact, jose.Flattened, jose.General} {
+			token, e := l.Encrypt([]byte("pair"), jose.Set{k}, jose.Encryption{Format: f, Content: "A256GCM"})
+			if e != nil {
+				t.Fatal(e)
+			}
+			if dir := os.Getenv("JOSE_TWIN"); dir != "" {
+				prefix := filepath.Join(dir, fmt.Sprintf("%s-%d", alg, i))
+				if os.Getenv("JOSE_TWIN_READ") == "" {
+					if e = os.WriteFile(prefix+".go", []byte(token), 0600); e != nil {
+						t.Fatal(e)
+					}
+				} else {
+					b, e := os.ReadFile(prefix + ".rust")
+					if e != nil {
+						t.Fatal(e)
+					}
+					token = string(b)
+				}
+			}
+			data, e := l.Decrypt(token, k, 0, "A256GCM")
+			if e != nil || string(data) != "pair" {
+				t.Fatal(alg, i, e)
 			}
 		}
 	}

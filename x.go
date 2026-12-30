@@ -171,14 +171,22 @@ func (l Limits) decryptX(parts []string, h object, k Key, aad []byte, present bo
 	if !validContent(name) || strings.Contains(name, "CBC") && (decodedSize(parts[3]) == 0 || decodedSize(parts[3])%aes.BlockSize != 0) {
 		return nil, ErrToken
 	}
+	valid := true
 	if h["alg"] != "ECDH-ES" {
+		fallback := make([]byte, keyBytes(name))
+		rand.Read(fallback)
+		defer clear(fallback)
 		b, e := aes.NewCipher(key)
-		if e != nil || decodedSize(parts[1]) != keyBytes(name)+8 {
-			return nil, ErrToken
-		}
-		key, e = jc.KeyUnwrap(b, decode(parts[1]))
 		if e != nil {
 			return nil, ErrToken
+		}
+		valid = decodedSize(parts[1]) == len(fallback)+8
+		if valid {
+			key, e = jc.KeyUnwrap(b, decode(parts[1]))
+			valid = e == nil && len(key) == len(fallback)
+		}
+		if !valid {
+			key = fallback
 		}
 		defer clear(key)
 	}
@@ -188,7 +196,7 @@ func (l Limits) decryptX(parts []string, h object, k Key, aad []byte, present bo
 		return nil, ErrToken
 	}
 	p, e := c.Open(nil, iv, append(decode(parts[3]), decode(parts[4])...), []byte(auth))
-	if e != nil {
+	if e != nil || !valid {
 		return nil, ErrToken
 	}
 	if len(p) > l.Plaintext {

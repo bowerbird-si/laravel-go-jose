@@ -1,7 +1,6 @@
 package jose
 
 import (
-	"crypto"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/des"
@@ -15,11 +14,12 @@ import (
 	"encoding/asn1"
 	"encoding/binary"
 	"errors"
+	"math/big"
 	"strings"
+	"time"
 	"unicode/utf16"
 
 	"github.com/bowerbird-si/laravel-go-jose/internal/pfx"
-	j "github.com/go-jose/go-jose/v4"
 )
 
 var errUnsupportedPBE = errors.New("jose: unsupported PKCS#12 protection algorithm")
@@ -238,7 +238,7 @@ func ParsePKCS12(data []byte, password, kid, alg string) (Key, *x509.Certificate
 				if !exactDER(value, &c) || c.OID.String() != "1.2.840.113549.1.9.22.1" || !exactDER(c.Value.Bytes, &der) {
 					return Key{}, nil, ErrKey
 				}
-				cert, e := x509.ParseCertificate(der)
+				cert, e := storeCertificate(der, alg)
 				if e != nil {
 					return Key{}, nil, ErrKey
 				}
@@ -268,26 +268,69 @@ func ParsePKCS12(data []byte, password, kid, alg string) (Key, *x509.Certificate
 			}
 		}
 	}
-	v, e := x509.ParsePKCS8PrivateKey(key)
-	if e != nil {
+
+	var info struct {
+		Version   int
+		Algorithm algorithm
+		Secret    []byte
+	}
+	if !exactDER(key, &info) || info.Version != 0 {
 		return Key{}, nil, ErrKey
 	}
-	k, e := Bind(j.JSONWebKey{Key: v, KeyID: kid}, alg)
+	k, e := ParseKey(key, kid, alg)
 	if e != nil || len(certs) == 0 {
 		return k, nil, e
 	}
-	signer, ok := v.(crypto.Signer)
-	if !ok {
-		return Key{}, nil, ErrKey
-	}
-	pub, e := x509.MarshalPKIXPublicKey(signer.Public())
+	expected, e := k.Thumbprint()
 	if e != nil {
-		return Key{}, nil, ErrKey
+		return Key{}, nil, e
 	}
 	for _, cert := range certs {
-		if subtle.ConstantTimeCompare(pub, cert.RawSubjectPublicKeyInfo) == 1 {
+		public, e := ParseKey(cert.RawSubjectPublicKeyInfo, kid, alg)
+		if e != nil {
+			continue
+		}
+		actual, e := public.Thumbprint()
+		if e == nil && subtle.ConstantTimeCompare([]byte(actual), []byte(expected)) == 1 {
+			if alg == "ES256K" || alg == "Ed448" {
+				cert.PublicKey = public.jwk().Key
+			}
 			return k, cert, nil
 		}
 	}
 	return Key{}, nil, ErrKey
+}
+
+// crypto/x509 does not parse secp256k1. Preserve the signed bytes and
+// leaf metadata for callers who validate trust separately.
+func storeCertificate(der []byte, alg string) (*x509.Certificate, error) {
+	cert, e := x509.ParseCertificate(der)
+	if e == nil || alg != "ES256K" {
+		return cert, e
+	}
+	var doc struct {
+		TBS struct {
+			Raw       asn1.RawContent
+			Version   int `asn1:"optional,explicit,tag:0"`
+			Serial    *big.Int
+			Signature algorithm
+			Issuer    pkix.RDNSequence
+			Validity  struct{ Start, End time.Time }
+			Subject   pkix.RDNSequence
+			SPKI      asn1.RawValue
+		}
+		Algorithm algorithm
+		Signature asn1.BitString
+	}
+	if !exactDER(der, &doc) {
+		return nil, ErrKey
+	}
+	t := doc.TBS
+	if _, e := parseExtended(t.SPKI.FullBytes, "", alg); e != nil {
+		return nil, ErrKey
+	}
+	c := &x509.Certificate{Raw: der, RawTBSCertificate: t.Raw, RawSubjectPublicKeyInfo: t.SPKI.FullBytes, Version: t.Version + 1, SerialNumber: t.Serial, NotBefore: t.Validity.Start, NotAfter: t.Validity.End, Signature: doc.Signature.Bytes}
+	c.Subject.FillFromRDNSequence(&t.Subject)
+	c.Issuer.FillFromRDNSequence(&t.Issuer)
+	return c, nil
 }

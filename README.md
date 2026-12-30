@@ -11,7 +11,7 @@ The framework-free core handles compact and JSON messages. The Laravel adapter s
 ## Quick start
 
 ```sh
-go get github.com/bowerbird-si/laravel-go-jose@v0.1.0
+go get github.com/bowerbird-si/laravel-go-jose@v0.2.0
 ```
 
 ```go
@@ -86,7 +86,7 @@ See the [guide](https://github.com/bowerbird-si/laravel-go-jose/blob/main/docs/i
 <!-- /kit:compatibility -->
 
 <!-- kit:counts -->
-34 tests · 9 PHP fixtures · 2 fuzz targets (counted by `kit readme`)
+38 tests · 9 PHP fixtures · 2 fuzz targets (counted by `kit readme`)
 <!-- /kit:counts -->
 
 <!-- kit:related -->

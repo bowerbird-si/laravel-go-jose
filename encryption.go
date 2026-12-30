@@ -1,6 +1,10 @@
 package jose
 
 import (
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/sha1"
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/json"
 	j "github.com/go-jose/go-jose/v4"
@@ -30,7 +34,7 @@ func (k Key) permitsEncryption(write bool) bool {
 			op = "decrypt"
 		}
 	case strings.HasPrefix(k.jwk().Algorithm, "ECDH"):
-		return k.allows("deriveKey") || k.allows("deriveBits")
+		return k.allows("deriveKey")
 	}
 	return k.allows(op)
 }
@@ -44,7 +48,7 @@ func (l Limits) Encrypt(payload []byte, keys Set, o Encryption) (string, error) 
 	if len(keys) == 0 || len(keys) > l.Recipients || o.Format > General || o.Format != General && len(keys) != 1 {
 		return "", ErrCount
 	}
-	if o.Format == Compact && o.AAD != nil {
+	if o.AAD != nil && (o.Format == Compact || len(o.AAD) == 0) {
 		return "", ErrToken
 	}
 	var rs []j.Recipient
@@ -218,6 +222,9 @@ func (l Limits) DecryptWithAAD(token string, k Key, index int, content string, a
 			return nil, ErrToken
 		}
 	}
+	if epk, ok := meta["epk"].(object); ok && has(epk, "d") {
+		return nil, ErrToken
+	}
 	if meta["alg"] != k.jwk().Algorithm || has(meta, "crit") || has(meta, "kid") && meta["kid"] != k.jwk().KeyID {
 		return nil, ErrToken
 	}
@@ -244,8 +251,14 @@ func (l Limits) DecryptWithAAD(token string, k Key, index int, content string, a
 	if (auth == nil) != (aad == nil) || subtle.ConstantTimeCompare(auth, aad) != 1 {
 		return nil, ErrToken
 	}
-	p, e := msg.Decrypt(k.jwk().Key)
-	if e != nil {
+	material := k.jwk().Key
+	var oaep *rsaRecipient
+	if priv, ok := material.(*rsa.PrivateKey); ok {
+		oaep = &rsaRecipient{key: priv, algorithm: k.jwk().Algorithm, size: keyBytes(content)}
+		material = oaep
+	}
+	p, e := msg.Decrypt(material)
+	if e != nil || oaep != nil && !oaep.valid {
 		return nil, ErrToken
 	}
 	if len(p) > l.Plaintext {
@@ -294,4 +307,29 @@ func validParts(parts []string, h object, alg, content string) bool {
 		}
 	}
 	return true
+}
+
+// rsaRecipient keeps content authentication on the same path for both
+// OAEP outcomes (RFC 7516 section 11.5).
+type rsaRecipient struct {
+	key       *rsa.PrivateKey
+	algorithm string
+	size      int
+	valid     bool
+}
+
+func (r *rsaRecipient) DecryptKey(wrapped []byte, _ j.Header) ([]byte, error) {
+	fallback := make([]byte, r.size)
+	rand.Read(fallback)
+	h := sha256.New()
+	if r.algorithm == "RSA-OAEP" {
+		h = sha1.New()
+	}
+	key, e := rsa.DecryptOAEP(h, rand.Reader, r.key, wrapped, nil)
+	r.valid = e == nil && len(key) == r.size
+	if !r.valid {
+		return fallback, nil
+	}
+	clear(fallback)
+	return key, nil
 }

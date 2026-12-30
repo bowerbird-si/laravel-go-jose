@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"strings"
 
+	"github.com/cloudflare/circl/ecc/goldilocks"
 	"github.com/cloudflare/circl/sign/ed448"
 	secp "github.com/decred/dcrd/dcrec/secp256k1/v4"
 	"github.com/decred/dcrd/dcrec/secp256k1/v4/ecdsa"
@@ -64,15 +65,31 @@ func bindExtended(k j.JSONWebKey, alg string) (Key, error) {
 	use := "sig"
 	switch p := extendedPublic(k.Key).(type) {
 	case *secp.PublicKey:
-		if alg != "ES256K" {
+		if alg != "ES256K" || !p.IsOnCurve() {
 			return Key{}, ErrKey
 		}
 	case ed448.PublicKey:
-		if alg != "Ed448" || len(p) != 57 || smallEd448(p) {
+		if alg != "Ed448" || len(p) != 57 || p[56]&127 != 0 || smallEd448(p) {
+			return Key{}, ErrKey
+		}
+		if _, e := goldilocks.FromBytes(p); e != nil {
 			return Key{}, ErrKey
 		}
 	case *ecdh.PublicKey:
+		if p == nil {
+			return Key{}, ErrKey
+		}
 		if !strings.HasPrefix(alg, "ECDH-ES") || p.Curve() != ecdh.X25519() {
+			return Key{}, ErrKey
+		}
+		// X25519 only reports low-order inputs during agreement.
+		probe, e := ecdh.X25519().GenerateKey(rand.Reader)
+		if e != nil {
+			return Key{}, ErrKey
+		}
+		shared, e := probe.ECDH(p)
+		clear(shared)
+		if e != nil {
 			return Key{}, ErrKey
 		}
 		use = "enc"
