@@ -60,9 +60,9 @@ var (
 func (k Key) allows(op string) bool { return len(k.ops) == 0 || slices.Contains(k.ops, op) }
 func (k Key) verification() any {
 	if p, e := k.Public(); e == nil {
-		return p.jwk.Key
+		return p.jwk().Key
 	}
-	return k.jwk.Key
+	return k.jwk().Key
 }
 
 type object = map[string]any
@@ -121,15 +121,15 @@ func (l Limits) Sign(payload []byte, keys Set, o Signing) (string, error) {
 	}
 	var sigs []object
 	for _, k := range keys {
-		if k.jwk.Use != "sig" || !k.allows("sign") {
+		if k.jwk().Use != "sig" || !k.allows("sign") {
 			return "", ErrKey
 		}
 		var h, sig string
-		if k.jwk.Algorithm == "EdDSA" {
+		if k.jwk().Algorithm == "EdDSA" {
 			return "", ErrKey
 		}
-		if k.jwk.Algorithm == "Ed25519" {
-			private, ok := k.jwk.Key.(ed25519.PrivateKey)
+		if k.jwk().Algorithm == "Ed25519" {
+			private, ok := k.jwk().Key.(ed25519.PrivateKey)
 			if !ok {
 				return "", ErrKey
 			}
@@ -137,8 +137,8 @@ func (l Limits) Sign(payload []byte, keys Set, o Signing) (string, error) {
 			if o.Type != "" {
 				m["typ"] = o.Type
 			}
-			if k.jwk.KeyID != "" {
-				m["kid"] = k.jwk.KeyID
+			if k.jwk().KeyID != "" {
+				m["kid"] = k.jwk().KeyID
 			}
 			if o.Unencoded {
 				m["b64"] = false
@@ -148,13 +148,13 @@ func (l Limits) Sign(payload []byte, keys Set, o Signing) (string, error) {
 			sig = raw.EncodeToString(ed25519.Sign(private, signingInput(h, payload, !o.Unencoded)))
 		} else {
 			opts := new(j.SignerOptions).WithBase64(!o.Unencoded)
-			if k.jwk.KeyID != "" {
-				opts.WithHeader("kid", k.jwk.KeyID)
+			if k.jwk().KeyID != "" {
+				opts.WithHeader("kid", k.jwk().KeyID)
 			}
 			if o.Type != "" {
 				opts.WithType(j.ContentType(o.Type))
 			}
-			signer, e := j.NewSigner(j.SigningKey{Algorithm: j.SignatureAlgorithm(k.jwk.Algorithm), Key: k.jwk.Key}, opts)
+			signer, e := j.NewSigner(j.SigningKey{Algorithm: j.SignatureAlgorithm(k.jwk().Algorithm), Key: k.jwk().Key}, opts)
 			if e != nil {
 				return "", e
 			}
@@ -196,7 +196,7 @@ func (l Limits) Verify(token string, k Key, index int, detached []byte, typ stri
 	if len(token) > l.Bytes || len(detached) > l.Plaintext {
 		return nil, ErrSize
 	}
-	if k.jwk.Use != "sig" || !k.allows("verify") {
+	if k.jwk().Use != "sig" || !k.allows("verify") {
 		return nil, ErrKey
 	}
 	var h, s, p string
@@ -245,7 +245,7 @@ func (l Limits) Verify(token string, k Key, index int, detached []byte, typ stri
 		}
 	}
 	meta, e := header(h)
-	if e != nil || meta["alg"] != k.jwk.Algorithm || typ != "" && meta["typ"] != typ || meta["kid"] != nil && meta["kid"] != k.jwk.KeyID {
+	if e != nil || meta["alg"] != k.jwk().Algorithm || typ != "" && meta["typ"] != typ || meta["kid"] != nil && meta["kid"] != k.jwk().KeyID {
 		return nil, ErrToken
 	}
 	b64 := true
@@ -281,14 +281,14 @@ func (l Limits) Verify(token string, k Key, index int, detached []byte, typ stri
 	if err != nil || raw.EncodeToString(signature) != s {
 		return nil, ErrToken
 	}
-	if k.jwk.Algorithm == "Ed25519" {
+	if k.jwk().Algorithm == "Ed25519" {
 		public, ok := k.verification().(ed25519.PublicKey)
 		if !ok || !ed25519.Verify(public, signingInput(h, detached, b64), signature) {
 			return nil, ErrToken
 		}
 		return detached, nil
 	}
-	if hash, ok := map[string]crypto.Hash{"PS256": crypto.SHA256, "PS384": crypto.SHA384, "PS512": crypto.SHA512}[k.jwk.Algorithm]; ok {
+	if hash, ok := map[string]crypto.Hash{"PS256": crypto.SHA256, "PS384": crypto.SHA384, "PS512": crypto.SHA512}[k.jwk().Algorithm]; ok {
 		pub, ok := k.verification().(*rsa.PublicKey)
 		if !ok {
 			return nil, ErrKey
@@ -300,7 +300,7 @@ func (l Limits) Verify(token string, k Key, index int, detached []byte, typ stri
 		}
 		return detached, nil
 	}
-	msg, e := j.ParseDetached(h+".."+s, detached, []j.SignatureAlgorithm{j.SignatureAlgorithm(k.jwk.Algorithm)})
+	msg, e := j.ParseDetached(h+".."+s, detached, []j.SignatureAlgorithm{j.SignatureAlgorithm(k.jwk().Algorithm)})
 	if e != nil {
 		return nil, ErrToken
 	}

@@ -31,19 +31,32 @@ var ErrKey = errors.New("jose: provide one key pinned to the requested algorithm
 
 // Key binds a JWK to one application-approved algorithm, for example HS256.
 type Key struct {
-	jwk     j.JSONWebKey
-	ops     []string
-	content string
+	// fmt prints unexported fields of a caller's struct without calling Format, so the
+	// key material stays behind a function.
+	material func() *j.JSONWebKey
+	ops      []string
+	content  string
+}
+
+func newKey(k j.JSONWebKey) Key {
+	return Key{material: func() *j.JSONWebKey { return &k }}
+}
+
+func (k Key) jwk() *j.JSONWebKey {
+	if k.material == nil {
+		return &j.JSONWebKey{}
+	}
+	return k.material()
 }
 
 // Format prints only the public key identifier and algorithm.
 func (k Key) Format(state fmt.State, _ rune) {
-	_, _ = fmt.Fprintf(state, "Key(%q, %q)", k.jwk.KeyID, k.jwk.Algorithm)
+	_, _ = fmt.Fprintf(state, "Key(%q, %q)", k.jwk().KeyID, k.jwk().Algorithm)
 }
 
 // LogValue returns only public metadata for structured logging.
 func (k Key) LogValue() slog.Value {
-	return slog.GroupValue(slog.String("kid", k.jwk.KeyID), slog.String("alg", k.jwk.Algorithm))
+	return slog.GroupValue(slog.String("kid", k.jwk().KeyID), slog.String("alg", k.jwk().Algorithm))
 }
 
 // Bind accepts trusted material. go-jose does not retain key_ops. Use Import for JSON.
@@ -123,7 +136,9 @@ func Bind(k j.JSONWebKey, alg string) (Key, error) {
 	}
 	k.Algorithm = alg
 	k.Use = use
-	return Key{jwk: k, content: content}, nil
+	key := newKey(k)
+	key.content = content
+	return key, nil
 }
 
 // Secret copies a shared secret into an oct JWK.
@@ -228,14 +243,14 @@ func ParseKey(data []byte, kid, alg string) (Key, error) {
 
 // Thumbprint returns the RFC 7638 SHA-256 digest in base64url.
 func (k Key) Thumbprint() (string, error) {
-	if b, ok := k.jwk.Key.([]byte); ok {
+	if b, ok := k.jwk().Key.([]byte); ok {
 		h := sha256.Sum256([]byte(`{"k":"` + raw.EncodeToString(b) + `","kty":"oct"}`))
 		return raw.EncodeToString(h[:]), nil
 	}
-	if k.jwk.Key == nil {
+	if k.jwk().Key == nil {
 		return "", ErrKey
 	}
-	h, e := k.jwk.Thumbprint(crypto.SHA256)
+	h, e := k.jwk().Thumbprint(crypto.SHA256)
 	return raw.EncodeToString(h), e
 }
 
@@ -250,14 +265,16 @@ func (k Key) ThumbprintURI() (string, error) {
 
 // Public removes private material. Shared secrets have no public form.
 func (k Key) Public() (Key, error) {
-	if k.jwk.Key == nil {
+	if k.jwk().Key == nil {
 		return Key{}, ErrKey
 	}
-	v := k.jwk.Public()
+	v := k.jwk().Public()
 	if !v.IsPublic() {
 		return Key{}, ErrKey
 	}
-	return Key{jwk: v, ops: k.ops}, nil
+	key := newKey(v)
+	key.ops = k.ops
+	return key, nil
 }
 
 // Set is a JWKSet in rotation order, newest key first.
@@ -265,12 +282,12 @@ type Set []Key
 
 // Rotate adds a new key and retains at most keep keys with distinct IDs.
 func (s Set) Rotate(k Key, keep int) (Set, error) {
-	if keep < 1 || k.jwk.KeyID == "" {
+	if keep < 1 || k.jwk().KeyID == "" {
 		return nil, ErrKey
 	}
 	out := Set{k}
 	for _, old := range s {
-		if old.jwk.KeyID == k.jwk.KeyID {
+		if old.jwk().KeyID == k.jwk().KeyID {
 			return nil, ErrKey
 		}
 		if len(out) < keep {
@@ -284,14 +301,14 @@ func (s Set) Rotate(k Key, keep int) (Set, error) {
 func (s Set) Select(kid, use, alg string) (Key, error) {
 	var found Key
 	for _, k := range s {
-		if (kid == "" || k.jwk.KeyID == kid) && k.jwk.Algorithm == alg && k.jwk.Use == use {
-			if found.jwk.Key != nil {
+		if (kid == "" || k.jwk().KeyID == kid) && k.jwk().Algorithm == alg && k.jwk().Use == use {
+			if found.jwk().Key != nil {
 				return Key{}, ErrKey
 			}
 			found = k
 		}
 	}
-	if found.jwk.Key == nil {
+	if found.jwk().Key == nil {
 		return Key{}, ErrKey
 	}
 	return found, nil
@@ -302,7 +319,7 @@ func (s Set) PublicJSON() ([]byte, error) {
 	set := j.JSONWebKeySet{Keys: []j.JSONWebKey{}}
 	for _, k := range s {
 		if p, e := k.Public(); e == nil {
-			set.Keys = append(set.Keys, p.jwk)
+			set.Keys = append(set.Keys, *p.jwk())
 		}
 	}
 	return json.Marshal(set)
@@ -367,7 +384,7 @@ func Fetch(ctx context.Context, client *http.Client, endpoint, alg string, certi
 		if e != nil {
 			continue
 		}
-		if !k.jwk.IsPublic() {
+		if !k.jwk().IsPublic() {
 			return nil, ErrKey
 		}
 		set = append(set, k)
@@ -383,10 +400,10 @@ func (s Set) Analyze() []int {
 	seen := make(map[string]bool, len(s))
 	var positions []int
 	for i, k := range s {
-		if k.jwk.KeyID == "" || seen[k.jwk.KeyID] {
+		if k.jwk().KeyID == "" || seen[k.jwk().KeyID] {
 			positions = append(positions, i)
 		}
-		seen[k.jwk.KeyID] = true
+		seen[k.jwk().KeyID] = true
 	}
 	return positions
 }

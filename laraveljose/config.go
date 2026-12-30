@@ -2,6 +2,7 @@
 package laraveljose
 
 import (
+	"context"
 	"net/http"
 	"strings"
 	"time"
@@ -46,6 +47,11 @@ func (c Config) Register(app *laravel.Registrar) error {
 
 // Service signs and verifies JWTs and encrypts application messages.
 type Service struct{ Profiles Config }
+
+// From returns the [Service] registered with the application of ctx.
+func From(ctx context.Context) *Service {
+	return laravel.ServicesOf[*Service](ctx)
+}
 
 // Sign issues a compact JWT with a protected type.
 func (s Service) Sign(name, kid string, payload []byte) (string, error) {

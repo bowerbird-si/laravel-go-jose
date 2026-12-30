@@ -21,15 +21,15 @@ func (k Key) permitsEncryption(write bool) bool {
 		op = "unwrapKey"
 	}
 	switch {
-	case k.jwk.Algorithm == "dir" || strings.HasPrefix(k.jwk.Algorithm, "RSA"):
-		if strings.HasPrefix(k.jwk.Algorithm, "RSA") && k.allows(op) {
+	case k.jwk().Algorithm == "dir" || strings.HasPrefix(k.jwk().Algorithm, "RSA"):
+		if strings.HasPrefix(k.jwk().Algorithm, "RSA") && k.allows(op) {
 			return true
 		}
 		op = "encrypt"
 		if !write {
 			op = "decrypt"
 		}
-	case strings.HasPrefix(k.jwk.Algorithm, "ECDH"):
+	case strings.HasPrefix(k.jwk().Algorithm, "ECDH"):
 		return k.allows("deriveKey") || k.allows("deriveBits")
 	}
 	return k.allows(op)
@@ -49,11 +49,11 @@ func (l Limits) Encrypt(payload []byte, keys Set, o Encryption) (string, error) 
 	}
 	var rs []j.Recipient
 	for _, k := range keys {
-		if k.jwk.Use != "enc" || !k.permitsEncryption(true) || k.content != "" && k.content != o.Content {
+		if k.jwk().Use != "enc" || !k.permitsEncryption(true) || k.content != "" && k.content != o.Content {
 			return "", ErrKey
 		}
-		r := j.Recipient{Algorithm: j.KeyAlgorithm(k.jwk.Algorithm), Key: k.verification(), KeyID: k.jwk.KeyID}
-		if strings.HasPrefix(k.jwk.Algorithm, "PBES2") {
+		r := j.Recipient{Algorithm: j.KeyAlgorithm(k.jwk().Algorithm), Key: k.verification(), KeyID: k.jwk().KeyID}
+		if strings.HasPrefix(k.jwk().Algorithm, "PBES2") {
 			r.PBES2Count = o.Iterations
 			if r.PBES2Count == 0 {
 				r.PBES2Count = 8192
@@ -117,7 +117,7 @@ func (l Limits) DecryptWithAAD(token string, k Key, index int, content string, a
 	if len(token) > l.Bytes {
 		return nil, ErrSize
 	}
-	if k.jwk.Use != "enc" || !k.permitsEncryption(false) || k.content != "" && k.content != content {
+	if k.jwk().Use != "enc" || !k.permitsEncryption(false) || k.content != "" && k.content != content {
 		return nil, ErrKey
 	}
 	var h string
@@ -191,13 +191,13 @@ func (l Limits) DecryptWithAAD(token string, k Key, index int, content string, a
 			return nil, ErrToken
 		}
 	}
-	if meta["alg"] != k.jwk.Algorithm || has(meta, "crit") || has(meta, "kid") && meta["kid"] != k.jwk.KeyID {
+	if meta["alg"] != k.jwk().Algorithm || has(meta, "crit") || has(meta, "kid") && meta["kid"] != k.jwk().KeyID {
 		return nil, ErrToken
 	}
-	if !validParts(parts, meta, k.jwk.Algorithm, content) {
+	if !validParts(parts, meta, k.jwk().Algorithm, content) {
 		return nil, ErrToken
 	}
-	if strings.HasPrefix(k.jwk.Algorithm, "PBES2") {
+	if strings.HasPrefix(k.jwk().Algorithm, "PBES2") {
 		if decodedSize(meta["p2s"]) < 8 {
 			return nil, ErrToken
 		}
@@ -206,7 +206,7 @@ func (l Limits) DecryptWithAAD(token string, k Key, index int, content string, a
 			return nil, ErrIterations
 		}
 	}
-	msg, e := parse(token, []j.KeyAlgorithm{j.KeyAlgorithm(k.jwk.Algorithm)}, []j.ContentEncryption{j.ContentEncryption(content)})
+	msg, e := parse(token, []j.KeyAlgorithm{j.KeyAlgorithm(k.jwk().Algorithm)}, []j.ContentEncryption{j.ContentEncryption(content)})
 	if e != nil {
 		return nil, ErrToken
 	}
@@ -214,7 +214,7 @@ func (l Limits) DecryptWithAAD(token string, k Key, index int, content string, a
 	if (auth == nil) != (aad == nil) || subtle.ConstantTimeCompare(auth, aad) != 1 {
 		return nil, ErrToken
 	}
-	p, e := msg.Decrypt(k.jwk.Key)
+	p, e := msg.Decrypt(k.jwk().Key)
 	if e != nil {
 		return nil, ErrToken
 	}

@@ -1,10 +1,13 @@
 # Getting started
 
-Register `laraveljose.Config` with the application. Each entry is a `Profile`. Resolve the registered `Service` for the request.
+Install the package for Laravel for Go 0.7.
 
-Load keys from your application key store during startup. Set the signature, management and content algorithms independently. Set the claims policy for each profile. The profile name comes from your application. Only expose the public JWKS for profiles intended for publication.
+```sh
+go get github.com/bowerbird-si/laravel-go-jose@v0.1.0
+```
 
-The following framework-free example generates a temporary key, signs a message and verifies it in the same process.
+This example generates a temporary key, signs a message and verifies it in the same process. It needs no
+Laravel application.
 
 ```go
 package jose_test
@@ -32,5 +35,60 @@ func Example() {
 	// Output: paid
 }
 ```
+
+## Verify tokens in an application
+
+Each entry of `laraveljose.Config` is a named profile with its own keys, algorithm and claim policy. Add the
+config to `Packages` in `laravel.Options`, then call `laraveljose.From` in a handler.
+
+```go
+package main
+
+import (
+	"net/http"
+	"os"
+
+	jose "github.com/bowerbird-si/laravel-go-jose"
+	"github.com/bowerbird-si/laravel-go-jose/laraveljose"
+	"go.laravel.com/date"
+	"go.laravel.com/web"
+)
+
+// Profiles is the package to add to laravel.Options.Packages.
+func Profiles() (laraveljose.Config, error) {
+	pem, err := os.ReadFile("storage/keys/orders-2026-12.pem")
+	if err != nil {
+		return nil, err
+	}
+	key, err := jose.ParseKey(pem, "2026-12", "ES256")
+	if err != nil {
+		return nil, err
+	}
+	issuer, audience := "https://orders.example", "billing"
+	return laraveljose.Config{
+		"orders": {
+			Keys:      jose.Set{key},
+			Signature: "ES256",
+			Claims:    jose.Claims{Issuer: &issuer, Audience: &audience},
+		},
+	}, nil
+}
+
+// Order handles a request with a bearer token from the orders service.
+func Order(r *web.Request) *web.Response {
+	claims, err := laraveljose.From(r.Context()).Verify("orders", "2026-12", r.BearerToken(), date.Now(r.Context()))
+	if err != nil {
+		return web.Abort(http.StatusUnauthorized)
+	}
+	return web.JSON(claims["order"])
+}
+```
+
+`2026-12` is the ID of the key that signed the token. A token with a bad signature, another issuer or audience,
+or a missing or past expiration is refused. The handler answers all of them with status 401.
+
+Load keys from your application's key store during startup. Set `Management` and `Content` as well when a profile encrypts.
+`Service.JWKS` returns the public keys of a profile for other services. Publish it only for profiles that others need
+to verify.
 
 Read [Security](security.md) before accepting tokens from another service.
