@@ -18,9 +18,7 @@ import (
 	"strings"
 	"unicode/utf16"
 
-	"github.com/deatil/go-cryptobin/cipher/rc2"
-	"github.com/deatil/go-cryptobin/kdf/pbkdf"
-	"github.com/deatil/go-cryptobin/padding"
+	"github.com/bowerbird-si/laravel-go-jose/internal/pfx"
 	j "github.com/go-jose/go-jose/v4"
 )
 
@@ -71,7 +69,7 @@ func (r *storeReader) authenticate(data []byte, der []byte) error {
 	if e := r.charge(m.Count); e != nil {
 		return e
 	}
-	key := pbkdf.Key(h, h().Size(), h().BlockSize(), m.Salt, r.bmp, m.Count, 3, h().Size())
+	key := pfx.Derive(h(), m.Salt, r.bmp, m.Count, 3, h().Size())
 	defer clear(key)
 	mac := hmac.New(h, key)
 	mac.Write(data)
@@ -141,14 +139,14 @@ func (r *storeReader) parameters(a algorithm) (cipher.Block, []byte, error) {
 	if e := r.charge(p.Count); e != nil {
 		return nil, nil, e
 	}
-	key := pbkdf.Key(sha1.New, 20, 64, p.Salt, r.bmp, p.Count, 1, n)
+	key := pfx.Derive(sha1.New(), p.Salt, r.bmp, p.Count, 1, n)
 	defer clear(key)
-	iv := pbkdf.Key(sha1.New, 20, 64, p.Salt, r.bmp, p.Count, 2, 8)
+	iv := pfx.Derive(sha1.New(), p.Salt, r.bmp, p.Count, 2, 8)
 	if n == 24 {
 		b, e := des.NewTripleDESCipher(key)
 		return b, iv, e
 	}
-	b, e := rc2.NewCipher(key, 8*n)
+	b, e := pfx.NewRC2(key, 8*n)
 	return b, iv, e
 }
 
@@ -162,10 +160,11 @@ func (r *storeReader) open(a algorithm, data []byte) ([]byte, error) {
 	}
 	out := make([]byte, len(data))
 	cipher.NewCBCDecrypter(b, iv).CryptBlocks(out, data)
-	if pad := int(out[len(out)-1]); pad == 0 || pad > len(iv) {
+	plain, ok := pfx.Unpad(out, len(iv))
+	if !ok {
 		return nil, ErrKey
 	}
-	return padding.NewPKCS7().UnPadding(out)
+	return plain, nil
 }
 
 func (r *storeReader) contents(s contentInfo) ([]byte, error) {

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	jose "github.com/bowerbird-si/laravel-go-jose"
@@ -112,7 +113,10 @@ func TestKeyFiles(t *testing.T) {
 			t.Fatal(curve)
 		}
 	}
-	for name, pw := range map[string]string{"legacy": "example", "empty": "", "nocerts": "example"} {
+	for name, pw := range map[string]string{
+		"legacy": "example", "empty": "", "nocerts": "example", "rc128": "example",
+		"short": "x", "blank": "", "unicode": "café雪", "long": strings.Repeat("0", 80),
+	} {
 		_, cert, e := jose.ParsePKCS12(read(name+".p12"), pw, "k", "RS256")
 		if e != nil || (cert == nil) != (name == "nocerts") {
 			t.Fatal(name, e)

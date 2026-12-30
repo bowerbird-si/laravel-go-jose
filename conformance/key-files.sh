@@ -15,7 +15,12 @@ trap 'rm -rf "$JOSE_FILES"' EXIT
         openssl pkcs12 -export -in cert.pem -inkey key.pem -out "$name.p12" -passout "pass:$password" "$@"
     }
     export_store test example
-    export_store legacy example -legacy
+    export_store legacy example -legacy -certpbe PBE-SHA1-RC2-40 -macalg sha1
+    export_store rc128 example -legacy -certpbe PBE-SHA1-RC2-128 -macalg sha256
+    export_store short x -legacy -macalg sha1
+    export_store blank "" -legacy -macalg sha256
+    export_store unicode "café雪" -legacy -macalg sha1
+    export_store long "$(printf '%080d' 0)" -legacy -macalg sha256
     export_store empty ""
     export_store nocerts example -nocerts
     export_store limit example -iter 100001
