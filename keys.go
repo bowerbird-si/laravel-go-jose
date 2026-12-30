@@ -75,11 +75,16 @@ func Bind(k j.JSONWebKey, alg string) (Key, error) {
 	}
 	use := "sig"
 	switch alg {
+	case "ES256K", "Ed448":
+		return bindExtended(k, alg)
 	case "HS256", "HS384", "HS512", "RS256", "RS384", "RS512", "PS256", "PS384", "PS512", "ES256", "ES384", "ES512", "EdDSA", "Ed25519", "ML-DSA-44", "ML-DSA-65", "ML-DSA-87":
 	case "dir", "RSA-OAEP", "RSA-OAEP-256", "A128KW", "A192KW", "A256KW", "A128GCMKW", "A192GCMKW", "A256GCMKW", "ECDH-ES", "ECDH-ES+A128KW", "ECDH-ES+A192KW", "ECDH-ES+A256KW", "PBES2-HS256+A128KW", "PBES2-HS384+A192KW", "PBES2-HS512+A256KW":
 		use = "enc"
 	default:
 		return Key{}, ErrKey
+	}
+	if extendedPublic(k.Key) != nil {
+		return bindExtended(k, alg)
 	}
 	if k.Use != "" && k.Use != use {
 		return Key{}, ErrKey
@@ -152,7 +157,17 @@ func Import(data []byte, alg string) (Key, error) {
 	var meta struct {
 		Ops json.RawMessage `json:"key_ops"`
 	}
-	if len(data) > 1<<20 || !uniqueJSON(data) || json.Unmarshal(data, &k) != nil || json.Unmarshal(data, &meta) != nil {
+	if len(data) > 1<<20 || !uniqueJSON(data) {
+		return Key{}, ErrKey
+	}
+	var curve struct{ Crv string }
+	if json.Unmarshal(data, &curve) != nil {
+		return Key{}, ErrKey
+	}
+	if alg == "ES256K" || alg == "Ed448" || curve.Crv == "X25519" && strings.HasPrefix(alg, "ECDH-ES") {
+		return importExtended(data, alg)
+	}
+	if json.Unmarshal(data, &k) != nil || json.Unmarshal(data, &meta) != nil {
 		return Key{}, ErrKey
 	}
 	var fields map[string]json.RawMessage
@@ -176,6 +191,9 @@ func Import(data []byte, alg string) (Key, error) {
 
 // Generate creates an RSA, EC, Ed25519 or shared key. Size counts bits.
 func Generate(kid, alg string, bits int) (Key, error) {
+	if alg == "ES256K" || alg == "Ed448" || strings.HasPrefix(alg, "ECDH-ES") && bits == 255 {
+		return generateExtended(kid, alg)
+	}
 	var material any
 	var err error
 	switch {
@@ -221,6 +239,9 @@ func ParseKey(data []byte, kid, alg string) (Key, error) {
 	if b, _ := pem.Decode(data); b != nil {
 		data = b.Bytes
 	}
+	if alg == "ES256K" || alg == "Ed448" {
+		return parseExtended(data, kid, alg)
+	}
 	k := j.JSONWebKey{KeyID: kid}
 	if c, e := x509.ParseCertificate(data); e == nil {
 		k.Key = c.PublicKey
@@ -250,6 +271,10 @@ func (k Key) Thumbprint() (string, error) {
 	if k.jwk().Key == nil {
 		return "", ErrKey
 	}
+	if m := extendedFields(k.jwk().Key); m != nil {
+		h := sha256.Sum256([]byte(encode(m)))
+		return raw.EncodeToString(h[:]), nil
+	}
 	h, e := k.jwk().Thumbprint(crypto.SHA256)
 	return raw.EncodeToString(h), e
 }
@@ -267,6 +292,13 @@ func (k Key) ThumbprintURI() (string, error) {
 func (k Key) Public() (Key, error) {
 	if k.jwk().Key == nil {
 		return Key{}, ErrKey
+	}
+	if p := extendedPublic(k.jwk().Key); p != nil {
+		v := *k.jwk()
+		v.Key = p
+		out := newKey(v)
+		out.ops = k.ops
+		return out, nil
 	}
 	v := k.jwk().Public()
 	if !v.IsPublic() {
@@ -316,13 +348,22 @@ func (s Set) Select(kid, use, alg string) (Key, error) {
 
 // PublicJSON serializes only asymmetric public keys.
 func (s Set) PublicJSON() ([]byte, error) {
-	set := j.JSONWebKeySet{Keys: []j.JSONWebKey{}}
+	keys := []any{}
 	for _, k := range s {
 		if p, e := k.Public(); e == nil {
-			set.Keys = append(set.Keys, *p.jwk())
+			if m := extendedFields(p.jwk().Key); m != nil {
+				m["alg"] = p.jwk().Algorithm
+				m["use"] = p.jwk().Use
+				if p.jwk().KeyID != "" {
+					m["kid"] = p.jwk().KeyID
+				}
+				keys = append(keys, m)
+			} else {
+				keys = append(keys, *p.jwk())
+			}
 		}
 	}
-	return json.Marshal(set)
+	return json.Marshal(object{"keys": keys})
 }
 
 // Fetch loads a public JKU set or X5U certificate from a configured HTTPS endpoint.
@@ -384,7 +425,7 @@ func Fetch(ctx context.Context, client *http.Client, endpoint, alg string, certi
 		if e != nil {
 			continue
 		}
-		if !k.jwk().IsPublic() {
+		if extendedPublic(k.jwk().Key) == nil && !k.jwk().IsPublic() {
 			return nil, ErrKey
 		}
 		set = append(set, k)

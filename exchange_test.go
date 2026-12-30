@@ -36,9 +36,6 @@ func TestExchange(t *testing.T) {
 		if json.Unmarshal(scan.Bytes(), &row) != nil {
 			t.Fatal("invalid case")
 		}
-		if row.Alg == "Ed448" {
-			continue
-		}
 		k, e := jose.Import(row.Key, row.Alg)
 		if e != nil {
 			t.Errorf("%s import", row.ID)

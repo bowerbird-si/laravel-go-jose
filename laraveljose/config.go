@@ -41,6 +41,9 @@ func (c Config) Register(app *laravel.Registrar) error {
 		p.Claims.Required = append([]string(nil), p.Claims.Required...)
 		profiles[name] = p
 	}
+	for _, action := range []string{"generate", "generate-set", "load", "public", "rotate", "analyze", "thumbprint"} {
+		app.Commands(&keyCommand{action: action})
+	}
 	app.Services(&Service{Profiles: profiles})
 	return nil
 }

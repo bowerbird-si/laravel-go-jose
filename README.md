@@ -50,19 +50,20 @@ Follows [web-token/jwt-library](https://github.com/web-token/jwt-library) 5.0.0 
 
 | Parity level | Abilities | Covered | Diverged | Planned | PHP fixtures | Last verified |
 | --- | --- | --- | --- | --- | --- | --- |
-| core | 26 | 14 | 12 | 0 | 9 | 2026-12-30 |
+| core | 26 | 15 | 11 | 0 | 9 | 2026-12-30 |
 
 Every ability is listed in [`parity.toml`](https://github.com/bowerbird-si/laravel-go-jose/blob/main/parity.toml), with the tests that cover it or the reason it differs.
 <!-- /kit:parity -->
 
+The [key management guide](docs/getting-started.md#manage-keys-with-artisan) covers generation, rotation and diagnostics. ES256K, Ed448 and X25519 are available in the development version.
+
 ## Differences from PHP
 
 - Laravel profiles require exp by default and accept compact tokens only. The core leaves exp optional. Expiration starts at the stated instant.
-- Set analysis reports absent and repeated IDs. The PHP analyzer catalog and password strength scoring are unavailable.
-- Use PEM, DER or X.509. Convert PKCS#12 in a separate key provisioning step.
-- ES256K, Ed448 and X25519 are unavailable in the Go provider.
+- Key analysis omits zxcvbn password scoring. Ed25519 diagnostics check encoding and small order without requiring the optional sodium subgroup test.
+- PKCS#12 import accepts visible certificate bags with a separately encrypted private key.
 - The provider implements ephemeral ECDH-ES. Static ECDH-SS is unavailable.
-- Applications manage key provisioning separately. The Symfony key management commands are omitted.
+- Seven Artisan operations use JSON and require an output path for private keys.
 - Symfony services do not apply to Laravel.
 - The optional unsecured extension is excluded. Require authenticated signatures.
 - Version 5 has no compression provider. Reject zip headers.
@@ -85,7 +86,7 @@ See the [guide](https://github.com/bowerbird-si/laravel-go-jose/blob/main/docs/i
 <!-- /kit:compatibility -->
 
 <!-- kit:counts -->
-22 tests · 9 PHP fixtures · 2 fuzz targets (counted by `kit readme`)
+28 tests · 9 PHP fixtures · 2 fuzz targets (counted by `kit readme`)
 <!-- /kit:counts -->
 
 <!-- kit:related -->

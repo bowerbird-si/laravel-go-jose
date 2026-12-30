@@ -48,13 +48,13 @@ tests = ["flows_test.go::TestPolicy"]
 id = "analysis"
 upstream = "Key and key set analyzers"
 status = "diverged"
-reason = "Set analysis reports absent and repeated IDs. The PHP analyzer catalog and password strength scoring are unavailable."
+reason = "Key analysis omits zxcvbn password scoring. Ed25519 diagnostics check encoding and small order without requiring the optional sodium subgroup test."
 
 [[ability]]
 id = "files"
 upstream = "PEM, DER, X.509, PKCS#8 and PKCS#12"
 status = "diverged"
-reason = "Use PEM, DER or X.509. Convert PKCS#12 in a separate key provisioning step."
+reason = "PKCS#12 import accepts visible certificate bags with a separately encrypted private key."
 
 [[ability]]
 id = "remote"
@@ -78,8 +78,8 @@ core = true
 [[ability]]
 id = "extended"
 upstream = "ES256K, Ed25519, Ed448 and ML-DSA"
-status = "diverged"
-reason = "ES256K, Ed448 and X25519 are unavailable in the Go provider."
+status = "covered"
+tests = ["coverage_test.go::TestNewCurves"]
 
 [[ability]]
 id = "serialize"
@@ -153,7 +153,7 @@ tests = ["laraveljose/config_test.go::TestNested"]
 id = "commands"
 upstream = "Key management console commands"
 status = "diverged"
-reason = "Applications manage key provisioning separately. The Symfony key management commands are omitted."
+reason = "Seven Artisan operations use JSON and require an output path for private keys."
 
 [[ability]]
 id = "bundle"

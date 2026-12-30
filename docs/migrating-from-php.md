@@ -12,18 +12,17 @@
 
 ## Algorithms and wire formats
 
-Use HS256/384/512, RS256/384/512, PS256/384/512, ES256/384/512, Ed25519 or ML-DSA-44/65/87. Legacy EdDSA is for verification only. Use compact for one signer or recipient. Flattened JSON also carries one. General JSON supports arrays. For detached signatures pass the original bytes to verification. An unencoded compact payload containing a period must be detached.
+Use HS256/384/512, RS256/384/512, PS256/384/512, ES256/384/512, ES256K, Ed25519, Ed448 or ML-DSA-44/65/87. Legacy EdDSA is for verification only. Use compact for one signer or recipient. Flattened JSON also carries one. General JSON supports arrays. For detached signatures pass the original bytes to verification. An unencoded compact payload containing a period must be detached.
 
 For encryption select dir, RSA-OAEP or RSA-OAEP-256, AES key wrap, AES-GCM key wrap, ECDH-ES with or without key wrap, or PBES2. Content encryption supports A128GCM, A192GCM, A256GCM, A128CBC-HS256, A192CBC-HS384 and A256CBC-HS512.
 
 ## Differences from PHP
 
 - Laravel profiles require exp by default and accept compact tokens only. The core leaves exp optional. Expiration starts at the stated instant.
-- Set analysis reports absent and repeated IDs. The PHP analyzer catalog and password strength scoring are unavailable.
-- Use PEM, DER or X.509. Convert PKCS#12 in a separate key provisioning step.
-- ES256K, Ed448 and X25519 are unavailable in the Go provider.
+- Key analysis omits zxcvbn password scoring. Ed25519 diagnostics check encoding and small order without requiring the optional sodium subgroup test.
+- PKCS#12 import accepts visible certificate bags with a separately encrypted private key.
 - The provider implements ephemeral ECDH-ES. Static ECDH-SS is unavailable.
-- Applications manage key provisioning separately. The Symfony key management commands are omitted.
+- Seven Artisan operations use JSON and require an output path for private keys.
 - Symfony services do not apply to Laravel.
 - The optional unsecured extension is excluded. Require authenticated signatures.
 - Version 5 has no compression provider. Reject zip headers.
@@ -46,3 +45,10 @@ Use `AllowMissingExpiration` only when your application allows a missing expirat
 A direct key may identify its content algorithm in `alg`. Import it under `dir` and select that same content algorithm for both operations. RSA key management accepts `wrapKey` or `encrypt` for sending and `unwrapKey` or `decrypt` for receiving.
 
 Use `Import` for JWK documents with `key_ops`. The go-jose type passed to `Bind` has already discarded that field. `ParseKey` accepts up to 64 KiB of PEM or DER. Claim numbers are `json.Number`. Use the original decimal string for IDs outside the signed 64-bit range. Issuer, subject and audience are string pointers. Only `nil` skips a comparison.
+
+
+## Keys and recipients
+
+Use `ES256K` for secp256k1. Signatures have two 32-byte components as specified in [RFC 8812](https://www.rfc-editor.org/rfc/rfc8812#section-3.2). Verification accepts either S value as PHP does. Use `Ed448` for Ed448 signing. For X25519 choose `ECDH-ES` or a wrapped variant. Direct agreement and direct encryption require a single recipient. For several recipients select general JSON, choose a wrapping algorithm for each key and pass the recipient index to decryption.
+
+Use `ParseKey` for PEM, `ParsePKCS12` for password-protected DER, and `AnalyzeJSON` for a JWK or JWKS. The PKCS#12 reader accepts up to 64 KiB, a password of up to 1,024 bytes and at most 100,000 iterations per derivation. Export with `openssl pkcs12 -export -certpbe NONE` to keep the certificate bag visible. Verify certificate identity, dates and trust separately.

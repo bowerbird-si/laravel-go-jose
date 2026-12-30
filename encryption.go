@@ -64,6 +64,11 @@ func (l Limits) Encrypt(payload []byte, keys Set, o Encryption) (string, error) 
 		}
 		rs = append(rs, r)
 	}
+	for _, k := range keys {
+		if k.isX() {
+			return l.encryptX(payload, keys, o)
+		}
+	}
 	var enc j.Encrypter
 	var e error
 	if len(rs) == 1 {
@@ -205,6 +210,9 @@ func (l Limits) DecryptWithAAD(token string, k Key, index int, content string, a
 		if !ok || n < 1000 || n > float64(l.Iterations) {
 			return nil, ErrIterations
 		}
+	}
+	if k.isX() {
+		return l.decryptX(token, k, aad)
 	}
 	msg, e := parse(token, []j.KeyAlgorithm{j.KeyAlgorithm(k.jwk().Algorithm)}, []j.ContentEncryption{j.ContentEncryption(content)})
 	if e != nil {

@@ -2,7 +2,7 @@ package jose
 
 import (
 	"crypto"
-	"crypto/ed25519"
+
 	"crypto/rsa"
 	"encoding/json"
 	"errors"
@@ -128,12 +128,8 @@ func (l Limits) Sign(payload []byte, keys Set, o Signing) (string, error) {
 		if k.jwk().Algorithm == "EdDSA" {
 			return "", ErrKey
 		}
-		if k.jwk().Algorithm == "Ed25519" {
-			private, ok := k.jwk().Key.(ed25519.PrivateKey)
-			if !ok {
-				return "", ErrKey
-			}
-			m := object{"alg": "Ed25519"}
+		if k.jwk().Algorithm == "Ed25519" || k.jwk().Algorithm == "Ed448" || k.jwk().Algorithm == "ES256K" {
+			m := object{"alg": k.jwk().Algorithm}
 			if o.Type != "" {
 				m["typ"] = o.Type
 			}
@@ -145,7 +141,11 @@ func (l Limits) Sign(payload []byte, keys Set, o Signing) (string, error) {
 				m["crit"] = []string{"b64"}
 			}
 			h = raw.EncodeToString([]byte(encode(m)))
-			sig = raw.EncodeToString(ed25519.Sign(private, signingInput(h, payload, !o.Unencoded)))
+			signature, e := extraSign(k, signingInput(h, payload, !o.Unencoded))
+			if e != nil {
+				return "", e
+			}
+			sig = raw.EncodeToString(signature)
 		} else {
 			opts := new(j.SignerOptions).WithBase64(!o.Unencoded)
 			if k.jwk().KeyID != "" {
@@ -281,9 +281,8 @@ func (l Limits) Verify(token string, k Key, index int, detached []byte, typ stri
 	if err != nil || raw.EncodeToString(signature) != s {
 		return nil, ErrToken
 	}
-	if k.jwk().Algorithm == "Ed25519" {
-		public, ok := k.verification().(ed25519.PublicKey)
-		if !ok || !ed25519.Verify(public, signingInput(h, detached, b64), signature) {
+	if k.jwk().Algorithm == "Ed25519" || k.jwk().Algorithm == "Ed448" || k.jwk().Algorithm == "ES256K" {
+		if !extraVerify(k, signingInput(h, detached, b64), signature) {
 			return nil, ErrToken
 		}
 		return detached, nil
